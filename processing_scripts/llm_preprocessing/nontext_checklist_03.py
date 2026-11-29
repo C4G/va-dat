@@ -1,6 +1,13 @@
 import re
 import json
+import os
+import sys
 from bs4 import BeautifulSoup
+try:
+    from processing_scripts.element_selector import semantic_selector
+except ModuleNotFoundError:  # Allow direct execution of this script.
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
+    from processing_scripts.element_selector import semantic_selector
 
 # Icon font class prefixes — covers FA v4/v5/v6, Elementor, Dashicons, Glyphicons
 ICON_CLASS_RE = re.compile(
@@ -46,25 +53,8 @@ def get_landmark_region(el):
     return None
 
 
-def css_path(el, max_depth=4):
-    """Short CSS-like path to help locate an element in the HTML."""
-    parts = []
-    current = el
-    for _ in range(max_depth):
-        if not current or not current.name:
-            break
-        name = current.name
-        el_id = current.get("id")
-        if el_id:
-            parts.append(f"{name}#{el_id}")
-            break
-        el_class = current.get("class")
-        if el_class:
-            parts.append(f"{name}.{el_class[0]}")
-        else:
-            parts.append(name)
-        current = current.parent
-    return " > ".join(reversed(parts))
+def css_path(el, max_depth=None):
+    return semantic_selector(el)
 
 
 def resolve_id(soup, el_id):
@@ -122,6 +112,7 @@ def extract(file_path):
 
         # Base entry — always present
         entry = {
+            "element_path": css_path(img),
             "src": src,
             "alt": clean(alt) if alt else None,
             "alt_flags": alt_flags(clean(alt) if alt else None),
@@ -183,6 +174,7 @@ def extract(file_path):
         parent_text = clean(parent.get_text())[:60] if parent else None
 
         svgs.append({
+            "element_path":   css_path(svg),
             "selector":        css_path(svg),
             "role":            svg.get("role") or None,
             "aria_label":      clean(svg.get("aria-label", "")) or None,
@@ -232,6 +224,7 @@ def extract(file_path):
             sole_content = True
 
         icon_fonts.append({
+            "element_path":   css_path(el),
             "classes":        classes[:80],
             "aria_hidden":    aria_hidden,
             "aria_label":     aria_label,

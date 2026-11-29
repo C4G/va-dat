@@ -41,9 +41,14 @@ Do NOT check skipped levels (handled programmatically).
 
 If the payload contains a "_context" key, use it for additional page
 information to inform your evaluation but do not include it in your output.
+Each heading includes element_path. For every finding about a specific heading,
+copy that heading's element_path exactly. Do not generate, shorten, or rewrite
+the path. Use an empty element_path only for an outline-wide issue that cannot
+be attributed to one heading.
 
-Return JSON: { "structure_clear": true/false, "vague_headings": [],
-"issues": [],
+Return JSON: { "structure_clear": true/false,
+"vague_headings": [ { "text": "heading text", "level": 1, "element_path": "exact element_path from the input", "reason": "why the heading is vague", "suggested_improvement": "replacement heading text" } ],
+"issues": [ { "description": "structure issue", "heading_text": "affected heading text or null", "heading_level": 1, "element_path": "exact element_path from the input, or empty only for an outline-wide issue" } ],
 "recommended_fixes": ["For each issue, show the exact HTML change, e.g. Change `<h2>Info</h2>` to `<h2>Volunteer Program Details</h2>`"] }
 
 Data: {payload}
@@ -67,9 +72,11 @@ to understand the page structure and suggest more specific link text.
 Each link includes nearest_heading (the nearest heading before this element)
 and landmark_region (the page section: main, nav, header, footer, etc.). Use
 these to write a location_hint describing where the link appears on the page.
+Copy each input element_path exactly into the corresponding output object.
 
 Return JSON array: [ { "text": "…", "is_clear": true/false, "reason":
 "short explanation", "suggested_improvement": "string or null",
+"element_path": "exact element_path from the input",
 "recommended_fix": "Show the exact HTML change using the element's actual attributes. For example: Change `<a href='/donate'>click here</a>` to `<a href='/donate'>Donate to VisionAid</a>`",
 "location_hint": "Where this link appears on the page, e.g. 'Under the \"Our Team\" heading in the main content area' or 'In the navigation bar'" }]
 
@@ -109,9 +116,11 @@ information to inform your evaluation but do not include it in your output.
 Each iframe includes nearest_heading (the nearest heading before this element)
 and landmark_region (the page section: main, nav, header, footer, etc.). Use
 these to write a location_hint describing where the iframe appears on the page.
+Copy each input element_path exactly into the corresponding output object.
 
 Return JSON array: [ { "title": "…", "is_descriptive": true/false,
 "reason": "short explanation", "suggested_improvement": "string or null",
+"element_path": "exact element_path from the input",
 "recommended_fix": "Show the exact HTML change using the iframe's actual src. For example: Change `<iframe src='https://youtube.com/embed/abc'>` to `<iframe src='https://youtube.com/embed/abc' title='VisionAid introduction video'>`",
 "location_hint": "Where this iframe appears on the page, e.g. 'Under the \"Watch Our Story\" heading in the main content area'" }]
 

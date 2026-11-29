@@ -50,10 +50,11 @@ Respond with ONLY a JSON array, e.g.: [3, 7, 12]
 
 @dataclass
 class ReportRow:
-    """One row in the final CSV report (14 columns)."""
+    """One row in the final CSV report."""
 
     ID: int = 0
     element_name: str = ""
+    element_path: str = ""
     browser_combination: str = "N/A"
     page_title: str = ""
     issue_title: str = ""
@@ -125,6 +126,128 @@ def extract_page_title_from_payload(prompt_data: dict) -> str:
         return payload.get("title", "")
     except (json.JSONDecodeError, KeyError):
         return ""
+
+
+_PATH_MATCH_FIELDS = {
+    "link_clarity": ("text",),
+    "iframe_titles": ("title",),
+    "label_quality": ("field_id", "id"),
+    "placeholder_as_label": ("field_id", "id"),
+    "required_field_indicators": ("field_id", "id"),
+    "form_instructions": ("field_id", "id"),
+    "informative_alt_quality": ("src",),
+    "decorative_verification": ("src",),
+    "actionable_image_alt": ("src",),
+    "complex_descriptions": ("src",),
+    "svg_accessibility": ("title", "aria_label"),
+    "icon_font_accessibility": ("classes",),
+}
+
+
+def attach_source_element_paths(name: str, result, prompt_data: dict):
+    """Attach trusted paths from a prompt's input slice to its LLM output.
+
+    The prompt asks the model to echo ``element_path``, but the report does not
+    rely on that instruction being followed. Items are matched back to their
+    source payload by a stable identifying field, with response order as a
+    fallback for otherwise-identical elements.
+    """
+    try:
+        source = json.loads(prompt_data["payload_slice"])
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return result
+
+    if name == "heading_structure" and isinstance(result, dict) and isinstance(source, dict):
+        headings = source.get("headings", [])
+        # Older prompt responses used plain strings. Recover referenced headings
+        # from their text, expanding repeated headings so every CSV row has one
+        # unambiguous element path.
+        for key in ("vague_headings", "issues"):
+            expanded = []
+            for finding in result.get(key, []):
+                if not isinstance(finding, str):
+                    expanded.append(finding)
+                    continue
+                if key == "vague_headings":
+                    matches = [h for h in headings if h.get("text", "").casefold() == finding.casefold()]
+                else:
+                    mentioned_texts = {
+                        h.get("text", "")
+                        for h in headings
+                        if h.get("text") and h["text"].casefold() in finding.casefold()
+                    }
+                    # If one mentioned heading contains another heading's text,
+                    # prefer the longer, more specific match.
+                    specific_texts = {
+                        text for text in mentioned_texts
+                        if not any(text != other and text.casefold() in other.casefold() for other in mentioned_texts)
+                    }
+                    matches = [h for h in headings if h.get("text") in specific_texts]
+                if not matches:
+                    expanded.append(finding)
+                    continue
+                for heading in matches:
+                    if key == "vague_headings":
+                        expanded.append({
+                            "text": heading.get("text", finding),
+                            "level": heading.get("level"),
+                            "element_path": heading.get("element_path", ""),
+                        })
+                    else:
+                        expanded.append({
+                            "description": finding,
+                            "heading_text": heading.get("text", ""),
+                            "heading_level": heading.get("level"),
+                            "element_path": heading.get("element_path", ""),
+                        })
+            result[key] = expanded
+
+        for key in ("vague_headings", "issues"):
+            for item in result.get(key, []):
+                if not isinstance(item, dict):
+                    continue
+                heading_text = item.get("text") or item.get("heading_text")
+                candidates = [h for h in headings if h.get("text") == heading_text]
+                supplied_path = item.get("element_path")
+                heading = next(
+                    (h for h in candidates if h.get("element_path") == supplied_path),
+                    candidates[0] if candidates else None,
+                )
+                if heading and heading.get("element_path"):
+                    item["element_path"] = heading["element_path"]
+        return result
+
+    if not isinstance(result, list) or name not in _PATH_MATCH_FIELDS:
+        return result
+    if not isinstance(source, list):
+        return result
+
+    unused = list(range(len(source)))
+    match_fields = _PATH_MATCH_FIELDS[name]
+    for result_index, item in enumerate(result):
+        if not isinstance(item, dict):
+            continue
+        matched_index = None
+        for output_field in match_fields:
+            source_field = "id" if output_field == "field_id" else output_field
+            value = item.get(output_field)
+            if value is None:
+                continue
+            matched_index = next(
+                (i for i in unused if source[i].get(source_field) == value),
+                None,
+            )
+            if matched_index is not None:
+                break
+        if matched_index is None and result_index in unused:
+            matched_index = result_index
+        if matched_index is None:
+            continue
+        unused.remove(matched_index)
+        trusted_path = source[matched_index].get("element_path") or source[matched_index].get("selector")
+        if trusted_path:
+            item["element_path"] = trusted_path
+    return result
 
 
 def _get_recommendation(item: dict) -> str:
@@ -481,6 +604,15 @@ def normalize_programmatic(findings: list[dict], page_title: str,
     for f in findings:
         # ── Resolve element / location ──────────────────────────────────
         location = f.get("location") or f.get("element") or {}
+        element_path = (
+            location.get("css_path")
+            or location.get("element_path")
+            or location.get("xpath")
+            or f.get("css_path")
+            or f.get("element_path")
+            or f.get("xpath")
+            or ""
+        )
         tag = location.get("tag", "")
         el_id = location.get("id", "")
         el_classes = location.get("class")
@@ -537,6 +669,7 @@ def normalize_programmatic(findings: list[dict], page_title: str,
 
         rows.append(ReportRow(
             element_name=element_name,
+            element_path=element_path,
             page_title=page_title,
             issue_title=issue_title,
             steps_to_reproduce=f"Inspect element: {snippet[:200]}",
@@ -574,25 +707,49 @@ def _norm_page_title(data: dict, wcag: str, **ctx) -> list[ReportRow]:
 def _norm_heading_structure(data: dict, wcag: str, **ctx) -> list[ReportRow]:
     rows = []
     for issue in data.get("issues", []):
+        if isinstance(issue, dict):
+            description = issue.get("description") or issue.get("issue") or "Heading structure issue"
+            heading_text = issue.get("heading_text") or ""
+            heading_level = issue.get("heading_level")
+            element_path = issue.get("element_path") or ""
+        else:
+            description = str(issue)
+            heading_text = ""
+            heading_level = None
+            element_path = ""
         rows.append(ReportRow(
-            element_name="<h1>-<h6>",
-            issue_title=f"Heading Structure: {issue}",
+            element_name=f'<h{heading_level}> "{heading_text}"' if heading_text and heading_level else (f'<heading> "{heading_text}"' if heading_text else "<h1>-<h6>"),
+            element_path=element_path,
+            issue_title=f"Heading Structure: {description}",
             steps_to_reproduce="Review the heading hierarchy of the page using browser developer tools or an accessibility tree viewer",
-            actual_result=issue,
+            actual_result=description,
             expected_result="Headings should form a logical content outline",
-            recommendation=issue,
+            recommendation=description,
             wcag_sc=wcag,
             category="Semantic Structure / Headings",
             impact="Moderate",
         ))
     for heading in data.get("vague_headings", []):
+        if isinstance(heading, dict):
+            heading_text = heading.get("text") or "(no text)"
+            heading_level = heading.get("level")
+            element_path = heading.get("element_path") or ""
+            reason = heading.get("reason") or f'Heading "{heading_text}" is vague or unclear'
+            recommendation = heading.get("suggested_improvement") or f'Replace "{heading_text}" with a more descriptive heading'
+        else:
+            heading_text = str(heading)
+            heading_level = None
+            element_path = ""
+            reason = f'Heading "{heading_text}" is vague or unclear'
+            recommendation = f'Replace "{heading_text}" with a more descriptive heading'
         rows.append(ReportRow(
-            element_name="<h1>-<h6>",
-            issue_title=f"Vague heading: \"{heading}\"",
-            steps_to_reproduce=f"Search the page for a heading with the text: \"{heading}\"",
-            actual_result=f"Heading \"{heading}\" is vague or unclear",
+            element_name=f'<h{heading_level}> "{heading_text}"' if heading_level else f'<heading> "{heading_text}"',
+            element_path=element_path,
+            issue_title=f"Vague heading: \"{heading_text}\"",
+            steps_to_reproduce=f"Search the page for a heading with the text: \"{heading_text}\"",
+            actual_result=reason,
             expected_result="Headings should meaningfully describe their sections",
-            recommendation=f"Replace \"{heading}\" with a more descriptive heading",
+            recommendation=recommendation,
             wcag_sc=wcag,
             category="Semantic Structure / Headings",
             impact="Moderate",
@@ -608,6 +765,7 @@ def _norm_link_clarity(data: list, wcag: str, **ctx) -> list[ReportRow]:
         text = item.get("text") or "(no text)"
         rows.append(ReportRow(
             element_name=f"<a> \"{text}\"",
+            element_path=item.get("element_path") or item.get("selector") or "",
             issue_title=f"Unclear link: \"{text}\"",
             steps_to_reproduce=item.get("location_hint") or "",
             actual_result=item.get("reason", ""),
@@ -628,6 +786,7 @@ def _norm_iframe_titles(data: list, wcag: str, **ctx) -> list[ReportRow]:
         title = item.get("title") or "(no title)"
         rows.append(ReportRow(
             element_name=f"<iframe> \"{title}\"",
+            element_path=item.get("element_path") or item.get("selector") or "",
             issue_title=f"Non-descriptive iframe title: \"{title}\"",
             steps_to_reproduce=item.get("location_hint") or "",
             actual_result=item.get("reason", ""),
@@ -668,6 +827,7 @@ def _norm_label_quality(data: list, wcag: str, **ctx) -> list[ReportRow]:
         issues = item.get("issues", [])
         rows.append(ReportRow(
             element_name=f"<{field_type} id=\"{field_id}\">",
+            element_path=item.get("element_path") or item.get("selector") or "",
             issue_title=f"Poor label quality: \"{label}\"",
             steps_to_reproduce=item.get("location_hint") or "",
             actual_result="; ".join(issues),
@@ -690,6 +850,7 @@ def _norm_required_field_indicators(data: list, wcag: str, **ctx) -> list[Report
         label = item.get("effective_label") or "(no label)"
         rows.append(ReportRow(
             element_name=f"<input id=\"{field_id}\">",
+            element_path=item.get("element_path") or item.get("selector") or "",
             issue_title=f"Required field not clearly indicated: \"{label}\"",
             steps_to_reproduce=item.get("location_hint") or "",
             actual_result="; ".join(issues),
@@ -712,6 +873,7 @@ def _norm_informative_alt_quality(data: list, wcag: str, **ctx) -> list[ReportRo
         alt = item.get("alt", "")
         rows.append(ReportRow(
             element_name=f"<img src=\"{src}\">",
+            element_path=item.get("element_path") or item.get("selector") or "",
             issue_title=f"Poor alt text quality ({item.get('quality', 'poor')}): \"{alt}\"",
             steps_to_reproduce=item.get("location_hint") or "",
             actual_result="; ".join(issues),
@@ -732,6 +894,7 @@ def _norm_decorative_verification(data: list, wcag: str, **ctx) -> list[ReportRo
         src = item.get("src", "")
         rows.append(ReportRow(
             element_name=f"<img src=\"{src}\" alt=\"\">",
+            element_path=item.get("element_path") or item.get("selector") or "",
             issue_title=f"Possibly mis-marked as decorative: {src}",
             steps_to_reproduce=item.get("location_hint") or "",
             actual_result=item.get("reason", ""),
@@ -755,6 +918,7 @@ def _norm_actionable_image_alt(data: list, wcag: str, **ctx) -> list[ReportRow]:
         alt = item.get("alt") or "(empty)"
         rows.append(ReportRow(
             element_name=f"<img src=\"{src}\"> ({context})",
+            element_path=item.get("element_path") or item.get("selector") or "",
             issue_title=f"Actionable image alt issue: \"{alt}\"",
             steps_to_reproduce=item.get("location_hint") or "",
             actual_result="; ".join(issues),
@@ -776,6 +940,7 @@ def _norm_svg_accessibility(data: list, wcag: str, **ctx) -> list[ReportRow]:
         label = item.get("aria_label") or item.get("title") or "(unlabeled)"
         rows.append(ReportRow(
             element_name=f"<svg> \"{label}\"",
+            element_path=item.get("element_path") or item.get("selector") or "",
             issue_title=f"SVG accessibility issue: {label}",
             steps_to_reproduce=item.get("location_hint") or "",
             actual_result="; ".join(issues),
@@ -798,6 +963,7 @@ def _norm_icon_font_accessibility(data: list, wcag: str, **ctx) -> list[ReportRo
         pattern = item.get("pattern", "")
         rows.append(ReportRow(
             element_name=f"<i class=\"{classes}\">",
+            element_path=item.get("element_path") or item.get("selector") or "",
             issue_title=f"Icon font issue ({pattern}): {classes}",
             steps_to_reproduce=item.get("location_hint") or "",
             actual_result="; ".join(issues),
@@ -1000,6 +1166,8 @@ def generate_report(
         except (json.JSONDecodeError, ValueError):
             print(f"  WARNING: Could not parse JSON response for {name}, skipping")
             continue
+
+        parsed = attach_source_element_paths(name, parsed, prompt_data)
 
         new_rows = normalizer(parsed, wcag=wcag_str)
 

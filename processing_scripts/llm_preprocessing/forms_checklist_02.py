@@ -1,6 +1,13 @@
 import re
 import json
+import os
+import sys
 from bs4 import BeautifulSoup
+try:
+    from processing_scripts.element_selector import semantic_selector
+except ModuleNotFoundError:  # Allow direct execution of this script.
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
+    from processing_scripts.element_selector import semantic_selector
 
 SKIP_INPUT_TYPES = {"hidden", "submit", "button", "reset", "image"}
 
@@ -10,6 +17,10 @@ _LANDMARK_ROLES = {"main", "navigation", "banner", "contentinfo", "complementary
 
 def clean(text):
     return re.sub(r"\s+", " ", text.strip()) if text else ""
+
+
+def element_path(el):
+    return semantic_selector(el)
 
 
 def get_nearest_heading(el):
@@ -115,6 +126,7 @@ def extract(file_path):
                                title, placeholder)
 
             form_data["fields"].append({
+                "element_path":           element_path(inp),
                 "type":                   inp_type,
                 "id":                     inp_id or None,
                 "name":                   inp.get("name") or None,

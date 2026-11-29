@@ -1,6 +1,13 @@
 import re
 import json
+import os
+import sys
 from bs4 import BeautifulSoup
+try:
+    from processing_scripts.element_selector import semantic_selector
+except ModuleNotFoundError:  # Allow direct execution of this script.
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
+    from processing_scripts.element_selector import semantic_selector
 
 GENERIC_LINK_TERMS = {
     "click here", "here", "read more", "more",
@@ -20,6 +27,10 @@ _LANDMARK_ROLES = {"main", "navigation", "banner", "contentinfo", "complementary
 
 def clean(text):
     return re.sub(r"\s+", " ", text.strip()) if text else ""
+
+
+def element_path(el):
+    return semantic_selector(el)
 
 
 def get_nearest_heading(el):
@@ -64,7 +75,11 @@ def extract(file_path):
 
     # ── HEADINGS ──────────────────────────────────────────────────────────────
     payload["headings"] = [
-        {"level": int(h.name[1]), "text": clean(h.get_text())}
+        {
+            "level": int(h.name[1]),
+            "text": clean(h.get_text()),
+            "element_path": element_path(h),
+        }
         for h in soup.find_all(re.compile(r"^h[1-6]$"))
     ]
 
@@ -100,6 +115,7 @@ def extract(file_path):
             if key not in seen:
                 seen.add(key)
                 flagged_links.append({
+                    "element_path": element_path(a),
                     "text": text or None,
                     "aria_label": aria or None,
                     "href": a.get("href", "")[:120] or None,
@@ -177,6 +193,7 @@ def extract(file_path):
     # ── IFRAMES ───────────────────────────────────────────────────────────────
     payload["iframes"] = [
         {
+            "element_path": element_path(i),
             "title": clean(i.get("title", "")) or None,
             "src": i.get("src", "")[:80],
             "nearest_heading": get_nearest_heading(i),
