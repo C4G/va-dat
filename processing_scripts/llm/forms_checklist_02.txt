@@ -26,10 +26,12 @@ information to inform your evaluation but do not include it in your output.
 Each field includes nearest_heading (the nearest heading before this element)
 and landmark_region (the page section: main, nav, header, footer, etc.). Use
 these to write a location_hint describing where the field appears on the page.
+Copy each input element_path exactly into the corresponding output object.
 
 Return a JSON array, one entry per field:
 [
   {
+    "element_path": "exact element_path from the input",
     "field_id": "string or null",
     "field_type": "string",
     "effective_label": "string or null",
@@ -65,10 +67,13 @@ For each field, evaluate:
 
 If the payload contains a "_context" key, use it for additional page
 information to inform your evaluation but do not include it in your output.
+Each field includes element_path. Copy it exactly into the corresponding
+output object. Do not generate, shorten, or rewrite the path.
 
 Return a JSON array:
 [
   {
+    "element_path": "exact element_path from the input",
     "field_id": "string or null",
     "field_type": "string",
     "placeholder": "string",
@@ -140,10 +145,12 @@ information to inform your evaluation but do not include it in your output.
 Each field includes nearest_heading (the nearest heading before this element)
 and landmark_region (the page section: main, nav, header, footer, etc.). Use
 these to write a location_hint describing where the field appears on the page.
+Copy each input element_path exactly into the corresponding output object.
 
 Return a JSON array:
 [
   {
+    "element_path": "exact element_path from the input",
     "field_id": "string or null",
     "effective_label": "string or null",
     "required": true,
@@ -178,10 +185,13 @@ instructions would be beneficial (e.g. password, date, phone number).
 
 If the payload contains a "_context" key, use it for additional page
 information to inform your evaluation but do not include it in your output.
+Each field includes element_path. Copy it exactly into the corresponding
+output object. Do not generate, shorten, or rewrite the path.
 
 Return a JSON array:
 [
   {
+    "element_path": "exact element_path from the input",
     "field_id": "string or null",
     "effective_label": "string or null",
     "instructions": "string or null",

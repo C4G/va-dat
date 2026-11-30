@@ -4,6 +4,11 @@ import sys
 import os
 import re
 from bs4 import BeautifulSoup
+try:
+    from processing_scripts.element_selector import semantic_selector
+except ModuleNotFoundError:  # Allow direct execution of this script.
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
+    from processing_scripts.element_selector import semantic_selector
 
 
 # ==========================================================
@@ -17,26 +22,7 @@ LANGUAGE_TAG_REGEX = re.compile(r"^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$")
 # ==========================================================
 
 def css_path(el):
-    """
-    Generate a CSS-like DOM path for an element.
-    """
-    path = []
-    while el and el.name:
-        sibling_index = 1
-        sibling = el
-        while sibling.previous_sibling:
-            sibling = sibling.previous_sibling
-            if getattr(sibling, "name", None) == el.name:
-                sibling_index += 1
-
-        if sibling_index > 1:
-            path.append(f"{el.name}:nth-of-type({sibling_index})")
-        else:
-            path.append(el.name)
-
-        el = el.parent
-
-    return " > ".join(reversed(path))
+    return semantic_selector(el)
 
 
 def element_location(element):

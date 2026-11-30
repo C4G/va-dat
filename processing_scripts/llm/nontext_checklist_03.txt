@@ -31,10 +31,12 @@ more specific alt text.
 Each image includes nearest_heading (the nearest heading before this element)
 and landmark_region (the page section: main, nav, header, footer, etc.). Use
 these to write a location_hint describing where the image appears on the page.
+Copy each input element_path exactly into the corresponding output object.
 
 Return a JSON array:
 [
   {
+    "element_path": "exact element_path from the input",
     "src": "string",
     "alt": "string",
     "alt_flags": [],
@@ -71,10 +73,12 @@ information to inform your evaluation but do not include it in your output.
 Each image includes nearest_heading (the nearest heading before this element)
 and landmark_region (the page section: main, nav, header, footer, etc.). Use
 these to write a location_hint describing where the image appears on the page.
+Copy each input element_path exactly into the corresponding output object.
 
 Return a JSON array:
 [
   {
+    "element_path": "exact element_path from the input",
     "src": "string",
     "surrounding_text": "string or null",
     "likely_decorative": true/false,
@@ -116,10 +120,12 @@ to understand the page structure and suggest more specific action-oriented alt t
 Each image includes nearest_heading (the nearest heading before this element)
 and landmark_region (the page section: main, nav, header, footer, etc.). Use
 these to write a location_hint describing where the image appears on the page.
+Copy each input element_path exactly into the corresponding output object.
 
 Return a JSON array:
 [
   {
+    "element_path": "exact element_path from the input",
     "src": "string",
     "alt": "string or null",
     "context": "in_link" | "in_button",
@@ -155,10 +161,13 @@ For each image, evaluate:
 
 If the payload contains a "_context" key, use it for additional page
 information to inform your evaluation but do not include it in your output.
+Each image includes element_path. Copy it exactly into the corresponding
+output object. Do not generate, shorten, or rewrite the path.
 
 Return a JSON array:
 [
   {
+    "element_path": "exact element_path from the input",
     "src": "string",
     "alt": "string or null",
     "aria_describedby_text": "string or null",
@@ -200,10 +209,12 @@ information to inform your evaluation but do not include it in your output.
 Each SVG includes nearest_heading (the nearest heading before this element)
 and landmark_region (the page section: main, nav, header, footer, etc.). Use
 these to write a location_hint describing where the SVG appears on the page.
+Copy each input element_path exactly into the corresponding output object.
 
 Return a JSON array:
 [
   {
+    "element_path": "exact element_path from the input",
     "role": "string or null",
     "aria_label": "string or null",
     "aria_labelledby": "string or null",
@@ -254,10 +265,12 @@ information to inform your evaluation but do not include it in your output.
 Each icon includes nearest_heading (the nearest heading before this element)
 and landmark_region (the page section: main, nav, header, footer, etc.). Use
 these to write a location_hint describing where the icon appears on the page.
+Copy each input element_path exactly into the corresponding output object.
 
 Return a JSON array:
 [
   {
+    "element_path": "exact element_path from the input",
     "classes": "string",
     "aria_hidden": true/false,
     "aria_label": "string or null",

@@ -347,12 +347,13 @@ output/
 
 ### Report output (`test_results/claude/`)
 
-The report CSV has 13 columns matching the Vision Aid team's standard format:
+The report CSV has 15 columns matching the Vision Aid team's standard format:
 
 | Column | Description |
 |--------|-------------|
 | `ID` | Sequential row number |
 | `element_name` | HTML element (e.g. `<img class="...">`, `<a> "link text"`) |
+| `element_path` | Short, unambiguous CSS selector favoring IDs/classes (blank for page-wide findings) |
 | `browser_combination` | Always `N/A` (static HTML analysis) |
 | `page_title` | Page title from the analyzed HTML |
 | `issue_title` | Short issue description |
