@@ -98,7 +98,15 @@ def test_series_records_completed_runs_rates_and_cost(workspace, monkeypatch, ca
     assert cost["matcher"]["usage"]["input_tokens"] == 80_000
 
     report = (series / "report.html").read_text()
+    assert "Accessibility Evaluation Summary: GPT-6 Luna" in report
     assert "2 of 3 runs completed" in report
+    assert "class=\"report-notice\"" in report
+    assert "example.test · 2 pages · 3 human audit findings" in report
+    assert "<dt>Reasoning effort</dt><dd>Medium</dd>" in report
+    assert "Series ID:" not in report
+    assert "Review decisions by:" not in report
+    assert str(workspace) not in report
+    assert MATCHER not in report
     rates = dict(re.findall(
         r'<tr><th scope="row">(LLM|Overall)</th>((?:<td>[^<]*</td>){4})</tr>', report))
     assert re.findall(r"<td>([^<]*)</td>", rates["LLM"]) == [
@@ -108,13 +116,23 @@ def test_series_records_completed_runs_rates_and_cost(workspace, monkeypatch, ca
     catches = dict(re.findall(r'<th scope="row">(\w+ defect)</th><td>[^<]*</td><td>(\d/\d)</td>',
                               report))
     assert catches == {"Home defect": "2/2", "Contact defect": "1/2", "Shared defect": "2/2"}
-    assert "$0.016" in report and MATCHER in report
+    assert "$0.016" in report
+    assert report.index("Detection rates across completed runs") < report.index(
+        "Estimated cost by role (USD)"
+    )
+    assert "<strong>Mapper:</strong>" in report and "<strong>Matcher:</strong>" in report
     assert "2 of 3 runs completed" in capsys.readouterr().out
 
-    # A second series on the same snapshots reuses the saved mapping.
+    # A second series on the same snapshots reuses the saved mapping and completes cleanly.
     log["mapper"].clear()
     assert auto(workspace, 1) == 0
     assert not log["mapper"]
+    complete_series = next(
+        path for path in (workspace / ".model-evaluation/series").iterdir() if path != series
+    )
+    complete_report = (complete_series / "report.html").read_text()
+    assert "<dt>Runs</dt><dd>1 run completed</dd>" in complete_report
+    assert "cover the completed runs only" not in complete_report
 
 
 def test_bad_inputs_are_refused_before_capture_or_approval(workspace, monkeypatch, capsys):

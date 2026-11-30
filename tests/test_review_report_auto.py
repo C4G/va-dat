@@ -46,8 +46,12 @@ def test_full_evaluation_is_reviewed_and_reported(workspace, monkeypatch, capsys
         assert rows[0]["llm_finding_id"] == llm[0]["finding_id"]
         assert rows[0]["match_reason"] == "Same image problem"
         assert all(row["llm_finding_id"] == "" for row in rows[1:])
-        assert ATTRIBUTION in (page / "report.html").read_text()
-    assert ATTRIBUTION in (run / "report.html").read_text()
+        page_html = (page / "report.html").read_text()
+        assert "<h1>Page Accessibility Evaluation: GPT-6 Luna</h1>" in page_html
+        assert ATTRIBUTION not in page_html
+    full_html = (run / "report.html").read_text()
+    assert "<h1>Accessibility Evaluation: GPT-6 Luna</h1>" in full_html
+    assert ATTRIBUTION not in full_html
 
     record = json.loads((run / "automated-review.json").read_text())
     assert record["role"] == "matcher"

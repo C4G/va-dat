@@ -155,9 +155,9 @@ def _review_and_report(run: Path, pages: list[Path], reviewer: AutomatedReviewer
     for page, fields, rows, decided in decisions:
         _write_review(page, fields, rows, decided)
     if (run / "full.json").is_file():
-        report_full_evaluation(run, reviewer.attribution)
+        report_full_evaluation(run)
     else:
-        report_page(run, reviewer.attribution)
+        report_page(run)
 
 
 def review_and_report(run: Path, reviewer: AutomatedReviewer) -> Path:

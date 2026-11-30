@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
+from datetime import UTC, datetime
 from decimal import Decimal
 from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
 from jinja2 import (
     Environment,
@@ -31,9 +34,85 @@ EXPECTED = {
 }
 
 
+SERIES_SUMMARY = (
+    "Summarizes consistency and cost across repeated automated accessibility "
+    "evaluations compared against a human audit."
+)
+RUN_SUMMARY = (
+    "Compares automated accessibility findings from AI and programmatic checks "
+    "against a human accessibility audit."
+)
+_TIMESTAMP_PREFIX = re.compile(r"^(\d{8})T\d{6}")
+
+
 def display_model_name(model: str) -> str:
     """Use uppercase GPT in report labels while preserving saved model IDs."""
     return "GPT-" + model[4:].replace("-", " ").title() if model.startswith("gpt-") else model
+
+
+def format_report_date(identifier: str | None) -> str:
+    """Return a human-readable date parsed from a timestamped run/series ID, or today (UTC)."""
+    parsed = None
+    if identifier:
+        match = _TIMESTAMP_PREFIX.match(identifier)
+        if match:
+            try:
+                parsed = datetime.strptime(match.group(1), "%Y%m%d")
+            except ValueError:
+                parsed = None
+    date = parsed or datetime.now(UTC)
+    return f"{date:%B} {date.day}, {date.year}"
+
+
+def format_reasoning_effort(configuration: dict[str, Any] | None) -> str | None:
+    """Format a configured reasoning effort for display, or None when unset."""
+    effort = (configuration or {}).get("reasoning_effort")
+    if not effort:
+        return None
+    return str(effort).replace("_", " ").capitalize()
+
+
+def _plural(count: int, singular: str, plural: str) -> str:
+    """Return `count singular/plural`."""
+    return f"{count} {singular if count == 1 else plural}"
+
+
+def format_site_scope(urls: list[str], findings_count: int) -> str:
+    """Summarize the site hostname (when shared), page count, and finding count."""
+    parts: list[str] = []
+    hosts = {host for url in urls if (host := urlparse(url).netloc)}
+    if len(hosts) == 1:
+        parts.append(next(iter(hosts)))
+    if urls:
+        parts.append(_plural(len(urls), "page", "pages"))
+    if findings_count:
+        parts.append(_plural(findings_count, "human audit finding", "human audit findings"))
+    return " \u00b7 ".join(parts)
+
+
+def format_page_scope(url: str, findings_count: int) -> str:
+    """Summarize a single evaluated page and its finding count."""
+    if findings_count:
+        return f"{url} \u00b7 {_plural(findings_count, 'human audit finding', 'human audit findings')}"
+    return url
+
+
+def header_metadata(
+    identifier: str | None,
+    configuration: dict[str, Any] | None,
+    scope: str,
+    runs: str | None = None,
+) -> list[dict[str, str]]:
+    """Build the label/value items shown in the report header metadata strip."""
+    items = [{"label": "Date", "value": format_report_date(identifier)}]
+    effort = format_reasoning_effort(configuration)
+    if effort:
+        items.append({"label": "Reasoning effort", "value": effort})
+    if scope:
+        items.append({"label": "Scope", "value": scope})
+    if runs:
+        items.append({"label": "Runs", "value": runs})
+    return items
 
 
 def _cost_details(manifest: dict[str, Any], schedules: list[PriceSchedule]) -> dict[str, Any]:
@@ -101,7 +180,7 @@ def _chart_rates(counts: dict[str, dict[str, int]]) -> list[dict[str, Any]]:
     return rates
 
 
-def page_data(review: PageReview, reviewer: str) -> dict[str, Any]:
+def page_data(review: PageReview) -> dict[str, Any]:
     """Build the template data for one page report."""
     manifest = review.manifest
     findings = {item["finding_id"]: item for item in review.llm + review.programmatic}
@@ -132,10 +211,8 @@ def page_data(review: PageReview, reviewer: str) -> dict[str, Any]:
         rows.append(
             {
                 "human": human,
-                "human_finding_mapping_approved_by": manifest["human_finding_mapping_approved_by"],
                 "decision": decision,
                 "source_url": manifest["source_url"],
-                "run_id": manifest["run_id"],
                 "expected": EXPECTED[classification],
                 "llm_outcome": "Caught" if row["matches"]["llm"] else "Not caught",
                 "programmatic_outcome": "Caught"
@@ -146,9 +223,14 @@ def page_data(review: PageReview, reviewer: str) -> dict[str, Any]:
         )
     rates = _chart_rates(counts)
     return {
-        "title": "LLM Accessibility Evaluation",
+        "title": "Page Accessibility Evaluation",
+        "summary": RUN_SUMMARY,
+        "metadata": header_metadata(
+            manifest.get("run_id"),
+            manifest.get("configuration"),
+            format_page_scope(manifest["source_url"], len(rows)),
+        ),
         "manifest": manifest,
-        "reviewer": reviewer,
         "rows": rows,
         "rates": rates,
         **_cost_details(manifest, [review.schedule]),
@@ -157,16 +239,15 @@ def page_data(review: PageReview, reviewer: str) -> dict[str, Any]:
 
 def full_data(
     manifest: dict[str, Any], pooled: list[dict[str, Any]],
-    reviews: list[PageReview], reviewer: str,
+    reviews: list[PageReview],
 ) -> dict[str, Any]:
     """Build the template data for the combined report."""
-    pages = [page_data(review, reviewer) for review in reviews]
+    pages = [page_data(review) for review in reviews]
     grouped: dict[str, list[dict[str, Any]]] = {}
     for page in pages:
         for row in page["rows"]:
             grouped.setdefault(row["human"]["human_finding_id"], []).append({
                 **row, "source_url": page["manifest"]["source_url"],
-                "run_id": page["manifest"]["run_id"],
             })
     counts = detection_counts(pooled)
     rows = []
@@ -178,9 +259,16 @@ def full_data(
             "programmatic_outcome": "Caught" if row["matches"]["programmatic"] else "Not caught",
             "pages": grouped[row["human_finding"]["human_finding_id"]],
         })
+    page_urls = [page["manifest"]["source_url"] for page in pages]
     return {
-        "title": "Full Accessibility Evaluation", "full": True,
-        "manifest": manifest, "reviewer": reviewer, "rows": rows, "pages": pages,
+        "title": "Accessibility Evaluation", "full": True,
+        "summary": RUN_SUMMARY,
+        "metadata": header_metadata(
+            manifest.get("run_id"),
+            manifest.get("configuration"),
+            format_site_scope(page_urls, len(rows)),
+        ),
+        "manifest": manifest, "rows": rows, "pages": pages,
         "rates": _chart_rates(counts),
         **_cost_details(manifest, [review.schedule for review in reviews]),
     }
@@ -188,15 +276,15 @@ def full_data(
 
 def write_full_report(
     path: Path, manifest: dict[str, Any], pooled: list[dict[str, Any]],
-    reviews: list[PageReview], reviewer: str,
+    reviews: list[PageReview],
 ) -> None:
     """Write the combined report."""
-    render_report(path, "full.html.jinja", full_data(manifest, pooled, reviews, reviewer))
+    render_report(path, "full.html.jinja", full_data(manifest, pooled, reviews))
 
 
-def write_page_report(path: Path, review: PageReview, reviewer: str) -> None:
+def write_page_report(path: Path, review: PageReview) -> None:
     """Write one page's report."""
-    render_report(path, "page.html.jinja", page_data(review, reviewer))
+    render_report(path, "page.html.jinja", page_data(review))
 
 
 def render_report(path: Path, template: str, data: dict[str, Any]) -> None:

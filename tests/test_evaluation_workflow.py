@@ -231,9 +231,16 @@ def test_full_workflow_produces_reports(workspace, monkeypatch):
     rows[0].update(llm_finding_id=llm[0]["finding_id"], match_reason="Same defect")
     write_csv(page / "review.csv", rows)
 
-    assert main(["report-all", "--run-dir", str(run), "--reviewer", "Tester"]) == 0
-    assert (run / "report.html").is_file()
-    assert (page / "report.html").is_file()
+    assert main(["report-all", "--run-dir", str(run)]) == 0
+    full_report = (run / "report.html").read_text()
+    page_report = (page / "report.html").read_text()
+    assert "<h1>Accessibility Evaluation: GPT-6 Luna</h1>" in full_report
+    assert "<h1>Page Accessibility Evaluation: GPT-6 Luna</h1>" in page_report
+    for html in (full_report, page_report):
+        assert "Run ID:" not in html
+        assert "Review decisions by:" not in html
+        assert "Human finding mapping approved by" not in html
+        assert "<dt>Reasoning effort</dt><dd>Medium</dd>" in html
 
 
 def test_cost_limit_stops_execution(workspace, monkeypatch):
@@ -251,7 +258,7 @@ def test_report_refuses_an_unfinished_run(workspace, capsys):
     """A preview can't produce a report."""
     _, run, _ = run_all(workspace, approve_mapping(workspace), "--max-cost-usd", "1")
     with pytest.raises(SystemExit):
-        main(["report-all", "--run-dir", str(run), "--reviewer", "Tester"])
+        main(["report-all", "--run-dir", str(run)])
     assert "Incomplete" in capsys.readouterr().err
 
 
@@ -266,5 +273,5 @@ def test_review_cannot_change_approved_classification(workspace, monkeypatch, ca
     rows[0]["classification"] = "ambiguous"
     write_csv(page / "review.csv", rows)
     with pytest.raises(SystemExit):
-        main(["report-all", "--run-dir", str(run), "--reviewer", "Tester"])
+        main(["report-all", "--run-dir", str(run)])
     assert "decision changed" in capsys.readouterr().err

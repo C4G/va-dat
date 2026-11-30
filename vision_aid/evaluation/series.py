@@ -43,7 +43,10 @@ from vision_aid.evaluation.matcher import review_and_report
 from vision_aid.evaluation.page import validated_page_review
 from vision_aid.evaluation.reporting.html_report import (
     EXPECTED,
+    SERIES_SUMMARY,
     display_model_name,
+    format_site_scope,
+    header_metadata,
     render_report,
 )
 from vision_aid.evaluation.review import detection_counts
@@ -88,6 +91,8 @@ class _Series:
         self.directory = directory
         self.spent = Decimal(0)
         self.completed: list[dict[str, Any]] = []
+        self.source_urls: list[str] = []
+        self.human_findings_count: int = 0
         self.record: dict[str, Any] = {
             "series_id": directory.name,
             "model": evaluation_configuration(MODEL_PRESETS[plan.model]),
@@ -160,7 +165,10 @@ def run_series(
         _run(series, plan, api_keys, schedule)
     finally:
         series.save()
-        _write_report(directory, series.record, series.completed)
+        _write_report(
+            directory, series.record, series.completed,
+            series.source_urls, series.human_findings_count,
+        )
     return series.record
 
 
@@ -190,6 +198,12 @@ def _run(
             series.add_cost("mapper", mapper.estimated_cost, mapper.usage)
 
     audits, snapshots = load_full_inputs(plan.human_audit, plan.snapshots)
+    series.source_urls = list(audits.keys())
+    series.human_findings_count = len({
+        finding.human_finding_id
+        for audit in audits.values()
+        for finding in audit.human_findings
+    })
     mapping = load_human_finding_mapping(
         plan.mapping, next(iter(audits.values())).human_audit_sha256,
     )
@@ -261,7 +275,13 @@ def _spread(values: list[float]) -> dict[str, str]:
     }
 
 
-def _write_report(directory: Path, record: dict[str, Any], completed: list[dict]) -> None:
+def _write_report(
+    directory: Path,
+    record: dict[str, Any],
+    completed: list[dict],
+    source_urls: list[str] | None = None,
+    human_findings_count: int = 0,
+) -> None:
     """Write the series report.html from series.json and the completed runs' rows."""
     rates = []
     for kind, label in (("llm", "LLM"), ("overall", "Overall")):
@@ -288,21 +308,25 @@ def _write_report(directory: Path, record: dict[str, Any], completed: list[dict]
             })
             item["caught"] += any(row["matches"].values())
             item["llm"] += bool(row["matches"]["llm"])
-    reviewers = record["reviewers"]
+    completed_count = len(completed)
+    requested = record["runs_requested"]
+    if completed_count == requested:
+        runs_label = f"{completed_count} {'run' if completed_count == 1 else 'runs'} completed"
+    else:
+        runs_label = f"{completed_count} of {requested} runs completed"
+    scope = format_site_scope(source_urls or [], human_findings_count or len(findings))
     render_report(directory / "report.html", "series.html.jinja", {
-        "title": "Evaluation Series",
+        "title": "Accessibility Evaluation Summary",
         "model_name": display_model_name(record["model"]["model"]),
-        "record": record,
-        "reviewer": "; ".join(
-            f"{name} {value}" for name, value in (
-                ("mapping approved by", reviewers["human_finding_mapping_approved_by"]),
-                ("matcher", reviewers["matcher"]),
-            ) if value
+        "summary": SERIES_SUMMARY,
+        "metadata": header_metadata(
+            record.get("series_id"), record.get("model"), scope, runs=runs_label,
         ),
+        "record": record,
         "rates": rates,
         "programmatic": programmatic,
         "findings": sorted(findings.values(), key=lambda item: item["human"]["source_row"]),
-        "completed": len(completed),
+        "completed": completed_count,
         "costs": [
             {"role": ROLE_LABELS[role], **record["cost_by_role"][role]} for role in ROLES
         ],

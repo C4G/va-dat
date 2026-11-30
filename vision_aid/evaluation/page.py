@@ -119,8 +119,7 @@ def prepare_page(
         "change the other columns.\n"
         "3. Generate the report from the repository root:\n\n"
         "```bash\n"
-        f"uv run visionaid-evaluate report --run-dir {shlex.quote(str(run.resolve()))} "
-        '--reviewer "Your name and review method"\n'
+        f"uv run visionaid-evaluate report --run-dir {shlex.quote(str(run.resolve()))}\n"
         "```\n",
         encoding="utf-8",
     )
@@ -146,11 +145,9 @@ def validated_page_review(run: Path) -> PageReview:
     return PageReview(manifest, rows, llm, programmatic, schedule)
 
 
-def report_page(run: Path, reviewer: str) -> PageReview:
+def report_page(run: Path) -> PageReview:
     """Validate the review and write the page report."""
     (run / "report.html").unlink(missing_ok=True)
-    if not reviewer.strip():
-        raise ValueError("A reviewer description is required")
     review = validated_page_review(run)
-    write_page_report(run / "report.html", review, reviewer)
+    write_page_report(run / "report.html", review)
     return review

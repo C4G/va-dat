@@ -359,20 +359,18 @@ the problem explained. If the retry also fails, the command stops with exit
 code 1 and writes no `review.csv` and no report, so the run stays as it was.
 It never changes the classification or programmatic columns.
 
-The reports name the reviewer as `<model>/<effort>/matcher`, for example
-`gpt-6-luna/medium/matcher`. The command prints the matcher's estimated
-cost and saves it, with the token usage, in `automated-review.json` in the run
-folder.
+The command records the reviewer as `<model>/<effort>/matcher` (for example
+`gpt-6-luna/medium/matcher`), prints the matcher's estimated cost, and saves
+it, with the token usage, in `automated-review.json` in the run folder.
 
 ## 5. Build the report
 
 Run `report` on a `run` folder, or `report-all` on a `run-all` folder. Both
-take the folder in `--run-dir` and who did the review in `--reviewer`:
+take the folder in `--run-dir`:
 
 ```bash
 uv run visionaid-evaluate report \
-  --run-dir '.model-evaluation/runs/<run-id>' \
-  --reviewer "Your name and review method"
+  --run-dir '.model-evaluation/runs/<run-id>'
 ```
 
 Both check the review and refuse to report on a preview or an unfinished run.
@@ -517,7 +515,7 @@ Check the mapping differences once when you build a mapping for a new audit.
 | `human-finding-mapping-auto`    | Once per audit, after `capture`, instead of filling the CSVs by hand           | Does what `human-finding-mapping-prepare` and `-approve` do, with the mapper model filling the CSVs                  | `--snapshots`, `--output-dir`, `--max-cost-usd`   | `--mapper-model`, `--output`, `--approve-live`, `--human-audit`          |
 | `run`                           | Each time you test a model on one page                                         | Runs the programmatic checks and saves the prompts for one saved HTML file. With `--live`, sends the prompts to the LLM | `--html`, `--source-url`, `--max-cost-usd`, `--human-finding-mapping` | `--model`, `--live`, `--approve-live`, `--human-audit` |
 | `run-all`                       | Each time you test a model on the whole audit                                  | Does what `run` does for every snapshot                                                                                 | `--snapshots`, `--max-cost-usd`, `--human-finding-mapping`            | `--model`, `--live`, `--approve-live`, `--human-audit` |
-| `report`                        | After a `run` with `--live`, once the reviewer fills in `review.csv`           | Checks the review and writes `report.html` for that page                                                                | `--run-dir`, `--reviewer`                                             |                                                        |
-| `report-all`                    | After a `run-all` with `--live`, once the reviewer fills in every `review.csv` | Checks every review and writes one report per page plus a combined one                                                  | `--run-dir`, `--reviewer`                                             |                                                        |
+| `report`                        | After a `run` with `--live`, once the reviewer fills in `review.csv`           | Checks the review and writes `report.html` for that page                                                                | `--run-dir`                                                           |                                                        |
+| `report-all`                    | After a `run-all` with `--live`, once the reviewer fills in every `review.csv` | Checks every review and writes one report per page plus a combined one                                                  | `--run-dir`                                                           |                                                        |
 | `review-report-auto`            | After a `run` or `run-all` with `--live`, instead of reviewing by hand         | Has the matcher model fill every `review.csv`, then does what `report` or `report-all` does                             | `--run-dir`, `--max-cost-usd`                      | `--matcher-model`, `--approve-live`                                       |
 | `auto`                          | Each time you want N runs of one model, instead of steps 2 to 5 by hand         | Builds or reuses the mapping, runs `run-all --live` and `review-report-auto` N times, and writes the series report       | `-n`, `--max-cost-usd`, one of `--snapshots` or `--capture` | `--model`, `--mapper-model`, `--matcher-model`, `--output-dir`, `--human-finding-mapping`, `--approve-live`, `--human-audit` |

@@ -2,8 +2,7 @@
 {% from 'evidence.html.jinja' import human_evidence, page_evidence %}
 {% from 'charts.html.jinja' import performance_header, detection_overview, page_comparison %}
 
-{% block document_title %}{{ title }}: {{ model_name }}; {{ manifest.source_url }}{% endblock %}
-{% block scope %}<p>{{ manifest.source_url }}</p>{% endblock %}
+{% block document_title %}{{ title }}: {{ model_name }}{% endblock %}
 {% block content %}
 <section id="performance" aria-labelledby="performance-title">
 {{ performance_header(cost, token_usage, model_prices) }}

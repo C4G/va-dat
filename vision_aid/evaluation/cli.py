@@ -157,7 +157,6 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         report = commands.add_parser(name, help=help_text)
         report.add_argument("--run-dir", type=Path, required=True)
-        report.add_argument("--reviewer", required=True, help="who did the review")
 
     auto_report = commands.add_parser(
         "review-report-auto",
@@ -526,11 +525,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _review_report_auto(args)
         elif args.command == "report":
             run = args.run_dir.resolve()
-            report_page(run, args.reviewer)
+            report_page(run)
             print(f"HTML report: {run / 'report.html'}")
         else:
             run = args.run_dir.resolve()
-            report_full_evaluation(run, args.reviewer)
+            report_full_evaluation(run)
             print(f"Combined HTML report: {run / 'report.html'}")
         return 0
     except (OSError, ValueError, KeyError) as error:

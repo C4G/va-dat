@@ -160,8 +160,7 @@ def prepare_full_evaluation(
         "`review.csv`. Global findings appear on every page, so review them on each.\n"
         "2. Generate all the reports from the repository root:\n\n"
         "```bash\n"
-        f"uv run visionaid-evaluate report-all --run-dir {shlex.quote(str(run.resolve()))} "
-        '--reviewer "Your name and review method"\n'
+        f"uv run visionaid-evaluate report-all --run-dir {shlex.quote(str(run.resolve()))}\n"
         "```\n\n"
         "The combined report is this directory's `report.html`. Each page also gets "
         "its own.\n",
@@ -279,10 +278,8 @@ def pooled_rows(
     return pooled
 
 
-def report_full_evaluation(run: Path, reviewer: str) -> None:
+def report_full_evaluation(run: Path) -> None:
     """Validate every page review, then write the page and combined reports."""
-    if not reviewer.strip():
-        raise ValueError("A reviewer description is required")
     run = run.resolve()
     # Remove the old report first so a failed validation can't leave it looking current.
     (run / "report.html").unlink(missing_ok=True)
@@ -293,5 +290,5 @@ def report_full_evaluation(run: Path, reviewer: str) -> None:
     reviews = [validated_page_review(run / page["run_dir"]) for page in manifest["pages"]]
     rows = pooled_rows(original["human_findings"], manifest["pages"], reviews)
     for page, review in zip(manifest["pages"], reviews, strict=True):
-        write_page_report(run / page["run_dir"] / "report.html", review, reviewer)
-    write_full_report(run / "report.html", manifest, rows, reviews, reviewer)
+        write_page_report(run / page["run_dir"] / "report.html", review)
+    write_full_report(run / "report.html", manifest, rows, reviews)
