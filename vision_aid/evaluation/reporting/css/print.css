@@ -1,8 +1,11 @@
-#print-report { font: inherit; color: #164e88; background: #edf2f6; border: 1px solid #687f93; border-radius: .2rem; padding: .5rem .75rem; margin-bottom: 1rem; cursor: pointer; }
+#print-report { font: inherit; color: #164e88; background: #edf2f6; border: 1px solid #687f93; border-radius: .2rem; padding: .5rem .75rem; margin: .25rem 0 0; flex-shrink: 0; cursor: pointer; }
 @page { margin: 12mm; }
 @media print {
   body { max-width: none; padding: 0; color: #000; font-size: 11pt; line-height: 1.4; }
   .skip, nav, #print-report, main > :not(#performance) { display: none !important; }
+  .report-summary, .report-meta dt { color: #222; }
+  .report-meta { background: #fff; border-color: #8a99a6; padding: .5rem .75rem; }
+  .report-notice { background: #fff; border-left-color: #000; }
   .table-scroll { overflow: visible; }
   table { table-layout: fixed; }
   thead { display: table-header-group; }

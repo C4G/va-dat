@@ -8,12 +8,17 @@
 </head>
 <body>
 <a class="skip" href="#main">Skip to report content</a>
-<header>
+<header class="report-header">
+<div class="report-header-top">
+<div>
 <h1>{{ title }}: {{ model_name }}</h1>
-{% block scope %}{% endblock %}
-<p>Run ID: {{ manifest.run_id }}.</p>
-<p>Review decisions by: {{ reviewer }}</p>
+<p class="report-summary">{{ summary }}</p>
+</div>
 <button id="print-report" type="button" hidden>Print report</button>
+</div>
+<dl class="report-meta">
+{% for item in metadata %}<div><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div>{% endfor %}
+</dl>
 <nav aria-label="Report sections"><a href="#performance">Cost and detection results</a><a href="#human-findings">Tool Findings and Human Finding Matches</a></nav>
 </header>
 <main id="main">
