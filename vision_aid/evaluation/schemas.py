@@ -76,7 +76,6 @@ class RunScore:
 
     total_findings: int
     programmatic_catches: int
-    programmatic_rate: float
     non_programmatic_findings: int
     llm_catches_on_non_programmatic: int
     llm_rate: float | None
@@ -124,7 +123,6 @@ class SeriesSummary:
     """Aggregated multi-run metrics across all completed runs."""
 
     completed_runs: int
-    programmatic_rate: float | None
     llm_rate_stats: RateStats | None
     overall_rate_stats: RateStats | None
     mean_llm_cost_usd: Decimal

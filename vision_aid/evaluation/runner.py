@@ -222,7 +222,6 @@ def _score_run(
     return RunScore(
         total_findings=total,
         programmatic_catches=prog_catches,
-        programmatic_rate=(prog_catches / total) if total else 0.0,
         non_programmatic_findings=non_prog,
         llm_catches_on_non_programmatic=llm_on_non_prog,
         llm_rate=(llm_on_non_prog / non_prog) if non_prog else None,
@@ -254,7 +253,6 @@ def _summarize_series(
     if not completed:
         return SeriesSummary(
             completed_runs=0,
-            programmatic_rate=None,
             llm_rate_stats=None,
             overall_rate_stats=None,
             mean_llm_cost_usd=Decimal(0),
@@ -267,9 +265,6 @@ def _summarize_series(
         if r.score is not None and r.score.llm_rate is not None
     ]
     overall_rates = [r.score.overall_rate for r in completed if r.score is not None]
-    prog_rate = (
-        completed[0].score.programmatic_rate if completed[0].score is not None else None
-    )
     mean_llm_cost = sum((r.llm_cost_usd for r in completed), Decimal(0)) / Decimal(
         len(completed)
     )
@@ -304,7 +299,6 @@ def _summarize_series(
 
     return SeriesSummary(
         completed_runs=len(completed),
-        programmatic_rate=prog_rate,
         llm_rate_stats=_compute_rate_stats(llm_rates),
         overall_rate_stats=_compute_rate_stats(overall_rates),
         mean_llm_cost_usd=mean_llm_cost,
