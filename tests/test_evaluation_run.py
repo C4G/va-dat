@@ -1749,6 +1749,550 @@ def test_url_filter_rejects_unknown_url_before_spending(tmp_path, monkeypatch, c
     assert not (tmp_path / ".model-evaluation").exists()
 
 
+def test_single_run_report_surfaces_price_performance_and_expandable_details(
+    tmp_path, monkeypatch
+):
+    """Single-run report.html leads with LLM rate/cost, WCAG/scope table, and expandable per-finding details."""
+    from bs4 import BeautifulSoup
+
+    monkeypatch.chdir(tmp_path)
+    url_home = "https://example.org/"
+    url_about = "https://example.org/about/"
+    workbook = _write_workbook(
+        tmp_path / "audit.xlsx",
+        urls=[url_home, url_about],
+        defect_rows=[
+            {
+                "Sr. #": "1",
+                "element name": "Hero image",
+                "Page name": "Home",
+                "Issue Title": "Missing alt text on hero image",
+                "Steps to Reproduce": f"Open {url_home}",
+                "WCAG Sc": "1.1.1 Non-text Content",
+            },
+            {
+                "Sr. #": "2",
+                "element name": "Click here link",
+                "Page name": "Home",
+                "Issue Title": "Ambiguous link text",
+                "Steps to Reproduce": f"Open {url_home}",
+                "WCAG Sc": "2.4.4 Link Purpose",
+            },
+            {
+                "Sr. #": "3",
+                "element name": "Footer nav link",
+                "Page name": "Global",
+                "Issue Title": "Global vague link text",
+                "Steps to Reproduce": "Check every page",
+                "WCAG Sc": "2.4.4",
+            },
+        ],
+    )
+    snapshots_dir = _write_snapshots(
+        tmp_path / "snapshots",
+        {url_home: HOME_HTML, url_about: ABOUT_HTML},
+    )
+
+    def fake_model_call(prompt: str, _record: dict, _calls: list) -> str:
+        if "Click here" in prompt or "Read more" in prompt:
+            text = "Click here" if "Click here" in prompt else "Read more"
+            return json.dumps(
+                [
+                    {
+                        "text": text,
+                        "is_clear": False,
+                        "reason": "Ambiguous link text",
+                        "location_hint": "body",
+                        "recommended_fix": "Use descriptive text",
+                    },
+                    {
+                        "text": "Hero",
+                        "is_clear": False,
+                        "reason": "Alt text missing on hero",
+                        "location_hint": "header",
+                        "recommended_fix": "Add alt",
+                    },
+                ]
+            )
+        return "[]"
+
+    def fake_matcher_call(payload: dict, _record: dict, _calls: list) -> str:
+        source_kind = payload["source"]
+        candidates = payload["candidate_findings"]
+        decisions = []
+        for hf in payload["human_findings"]:
+            hf_id = hf["human_finding_id"]
+            if source_kind == "programmatic" and hf_id == "human-row-2":
+                alt_ids = [
+                    c["finding_id"]
+                    for c in candidates
+                    if "alt" in c["problem"].lower() or "alt" in c["prompt"].lower()
+                ]
+                decisions.append(
+                    {
+                        "human_finding_id": hf_id,
+                        "finding_ids": alt_ids[:1],
+                        "match_reason": "Programmatic check caught missing alt",
+                        "review_notes": "Deterministic HTML check",
+                    }
+                )
+            elif source_kind == "llm" and hf_id == "human-row-2" and len(candidates) >= 2:
+                # LLM ALSO matched the programmatically covered finding!
+                decisions.append(
+                    {
+                        "human_finding_id": hf_id,
+                        "finding_ids": [candidates[1]["finding_id"]],
+                        "match_reason": "LLM also flagged missing hero alt",
+                        "review_notes": "Overlap with programmatic check",
+                    }
+                )
+            elif source_kind == "llm" and hf_id == "human-row-3" and candidates:
+                decisions.append(
+                    {
+                        "human_finding_id": hf_id,
+                        "finding_ids": [candidates[0]["finding_id"]],
+                        "match_reason": "LLM flagged Click here link",
+                        "review_notes": "Clear match on Home",
+                    }
+                )
+            elif source_kind == "llm" and hf_id == "human-row-4":
+                decisions.append(
+                    {
+                        "human_finding_id": hf_id,
+                        "finding_ids": [],
+                        "match_reason": "",
+                        "review_notes": "Global link not reported",
+                    }
+                )
+            else:
+                decisions.append(
+                    {
+                        "human_finding_id": hf_id,
+                        "finding_ids": [],
+                        "match_reason": "",
+                        "review_notes": "",
+                    }
+                )
+        return json.dumps({"decisions": decisions})
+
+    _fake_providers(
+        monkeypatch,
+        on_model_call=fake_model_call,
+        on_matcher_call=fake_matcher_call,
+    )
+
+    exit_code = main(
+        [
+            "run",
+            "--snapshots",
+            str(snapshots_dir),
+            "--human-audit",
+            str(workbook),
+            "-n",
+            "1",
+            "--max-cost-usd",
+            "2.00",
+            "--yes",
+        ]
+    )
+    assert exit_code == 0
+
+    eval_dirs = list((tmp_path / ".model-evaluation").iterdir())
+    assert len(eval_dirs) == 1
+    html = (eval_dirs[0] / "report.html").read_text(encoding="utf-8")
+    soup = BeautifulSoup(html, "html.parser")
+
+    # 1. Self-contained (no external stylesheets or scripts) and printable
+    assert not soup.find("link", attrs={"rel": "stylesheet"})
+    assert not soup.find("script", attrs={"src": True})
+    style_text = "\n".join(s.get_text() for s in soup.find_all("style"))
+    assert "@media print" in style_text
+
+    # 2. Prominent headline price-to-performance section at the top
+    headline = soup.find("section", attrs={"aria-label": "Headline metrics"})
+    assert headline is not None
+    headline_text = headline.get_text(" ", strip=True)
+    assert "LLM Catch Rate" in headline_text
+    assert "50.0%" in headline_text  # 1/2 non-programmatic findings
+    assert "1/2 non-programmatic findings" in headline_text
+    assert "LLM Cost / Run" in headline_text
+    assert "Programmatic Rate" in headline_text
+    assert "33.3%" in headline_text  # 1/3 total findings
+    assert "Overall Rate" in headline_text
+    assert "66.7%" in headline_text  # 2/3 total findings
+
+    # 3. Cost breakdown by role includes all three roles and a total row
+    cost_table = soup.find("table", id="cost-table")
+    assert cost_table is not None
+    cost_text = cost_table.get_text(" ", strip=True)
+    assert "Programmatic Matcher" in cost_text
+    assert "Model Under Test" in cost_text
+    assert "LLM Matcher" in cost_text
+    assert "Total" in cost_text
+
+    # 4. Granular findings table has WCAG, Scope (Global vs Page-local), and expandable <details> rows
+    findings_table = soup.find("table", id="findings-table")
+    assert findings_table is not None
+    headers = [th.get_text(" ", strip=True) for th in findings_table.find_all("th")]
+    assert "Issue" in headers
+    assert "WCAG" in headers
+    assert "Scope" in headers
+    assert "Programmatic" in headers
+    assert "LLM" in headers
+    assert "Overall" in headers
+
+    disclosures = findings_table.find_all("details")
+    assert len(disclosures) == 3
+
+    table_text = findings_table.get_text(" ", strip=True)
+    assert "1.1.1" in table_text
+    assert "2.4.4" in table_text
+    assert "Page-local" in table_text
+    assert "Global" in table_text
+
+    # First finding (programmatically covered) also shows its LLM match details inside its <details>
+    first_detail_text = disclosures[0].get_text(" ", strip=True)
+    assert "Missing alt text on hero image" in first_detail_text
+    assert "Programmatic check caught missing alt" in first_detail_text
+    assert "Deterministic HTML check" in first_detail_text
+    assert "LLM also flagged missing hero alt" in first_detail_text
+    assert "Overlap with programmatic check" in first_detail_text
+
+    # Second finding shows LLM match reason and review notes
+    second_detail_text = disclosures[1].get_text(" ", strip=True)
+    assert "Ambiguous link text" in second_detail_text
+    assert "LLM flagged Click here link" in second_detail_text
+    assert "Clear match on Home" in second_detail_text
+
+    # Third finding (unmatched Global) shows its review notes
+    third_detail_text = disclosures[2].get_text(" ", strip=True)
+    assert "Global vague link text" in third_detail_text
+    assert "Global link not reported" in third_detail_text
+
+
+def test_multi_run_report_renders_spread_role_costs_and_per_run_expandable_matches(
+    tmp_path, monkeypatch
+):
+    """Multi-run (-n 3) report.html shows mean/spread, role costs, runs table, and per-run expandable matches."""
+    from bs4 import BeautifulSoup
+
+    monkeypatch.chdir(tmp_path)
+    url_home = "https://example.org/"
+    workbook = _write_workbook(
+        tmp_path / "audit.xlsx",
+        urls=[url_home],
+        defect_rows=[
+            {
+                "Sr. #": "1",
+                "element name": "Hero image",
+                "Page name": "Home",
+                "Issue Title": "Missing alt text on hero image",
+                "Steps to Reproduce": f"Open {url_home}",
+                "WCAG Sc": "1.1.1",
+            },
+            {
+                "Sr. #": "2",
+                "element name": "Click here link",
+                "Page name": "Home",
+                "Issue Title": "Ambiguous link text",
+                "Steps to Reproduce": f"Open {url_home}",
+                "WCAG Sc": "2.4.4",
+            },
+            {
+                "Sr. #": "3",
+                "element name": "Global nav link",
+                "Page name": "Global",
+                "Issue Title": "Global vague link",
+                "Steps to Reproduce": "Every page",
+                "WCAG Sc": "2.4.4",
+            },
+        ],
+    )
+    snapshots_dir = _write_snapshots(tmp_path / "snapshots", {url_home: HOME_HTML})
+
+    llm_run = {"count": 0}
+
+    def fake_model_call(prompt: str, _record: dict, _calls: list) -> str:
+        if "Click here" in prompt:
+            return json.dumps(
+                [
+                    {
+                        "text": "Click here",
+                        "is_clear": False,
+                        "reason": "Ambiguous link text",
+                        "location_hint": "body",
+                        "recommended_fix": "Describe target",
+                    },
+                    {
+                        "text": "Hero",
+                        "is_clear": False,
+                        "reason": "Missing alt",
+                        "location_hint": "header",
+                        "recommended_fix": "Add alt",
+                    },
+                ]
+            )
+        return "[]"
+
+    def fake_matcher_call(payload: dict, _record: dict, _calls: list) -> str:
+        candidates = payload["candidate_findings"]
+        if payload["source"] == "programmatic":
+            alt_ids = [
+                c["finding_id"]
+                for c in candidates
+                if "alt" in c["problem"].lower() or "alt" in c["prompt"].lower()
+            ]
+            return json.dumps(
+                {
+                    "decisions": [
+                        {
+                            "human_finding_id": "human-row-2",
+                            "finding_ids": alt_ids[:1],
+                            "match_reason": "Programmatic alt rule",
+                            "review_notes": "Static HTML check",
+                        },
+                        {
+                            "human_finding_id": "human-row-3",
+                            "finding_ids": [],
+                            "match_reason": "",
+                            "review_notes": "",
+                        },
+                        {
+                            "human_finding_id": "human-row-4",
+                            "finding_ids": [],
+                            "match_reason": "",
+                            "review_notes": "",
+                        },
+                    ]
+                }
+            )
+
+        llm_run["count"] += 1
+        r = llm_run["count"]
+        cand_ids = [c["finding_id"] for c in candidates]
+        # Run 1: LLM catches human-row-2 (programmatic overlap) + human-row-3 (non-prog) -> LLM rate 1/2 (50.0%)
+        # Run 2: LLM catches human-row-3 + human-row-4 -> LLM rate 2/2 (100.0%)
+        # Run 3: LLM catches none -> LLM rate 0/2 (0.0%)
+        return json.dumps(
+            {
+                "decisions": [
+                    {
+                        "human_finding_id": "human-row-2",
+                        "finding_ids": [cand_ids[1]] if r == 1 and len(cand_ids) > 1 else [],
+                        "match_reason": "LLM overlap match on run 1" if r == 1 else "",
+                        "review_notes": "Programmatic overlap note" if r == 1 else "",
+                    },
+                    {
+                        "human_finding_id": "human-row-3",
+                        "finding_ids": [cand_ids[0]] if r in (1, 2) else [],
+                        "match_reason": f"LLM caught link in run {r}" if r in (1, 2) else "",
+                        "review_notes": f"Link note run {r}" if r in (1, 2) else "Missed link on run 3",
+                    },
+                    {
+                        "human_finding_id": "human-row-4",
+                        "finding_ids": [cand_ids[1]] if r == 2 and len(cand_ids) > 1 else [],
+                        "match_reason": "LLM caught global link in run 2" if r == 2 else "",
+                        "review_notes": "",
+                    },
+                ]
+            }
+        )
+
+    _fake_providers(
+        monkeypatch,
+        on_model_call=fake_model_call,
+        on_matcher_call=fake_matcher_call,
+    )
+
+    exit_code = main(
+        [
+            "run",
+            "--snapshots",
+            str(snapshots_dir),
+            "--human-audit",
+            str(workbook),
+            "-n",
+            "3",
+            "--max-cost-usd",
+            "5.00",
+            "--yes",
+        ]
+    )
+    assert exit_code == 0
+
+    eval_dirs = list((tmp_path / ".model-evaluation").iterdir())
+    html = (eval_dirs[0] / "report.html").read_text(encoding="utf-8")
+    soup = BeautifulSoup(html, "html.parser")
+
+    # Headline shows mean + spread for LLM catch rate and LLM cost per run
+    headline_text = soup.find("section", attrs={"aria-label": "Headline metrics"}).get_text(
+        " ", strip=True
+    )
+    assert "50.0%" in headline_text
+    assert "min 0.0%" in headline_text
+    assert "max 100.0%" in headline_text
+    assert "SD 50.0%" in headline_text
+    assert "LLM Cost / Run" in headline_text
+    assert "Series total:" in headline_text
+
+    # Detection rates table has Mean / Min / Max / Std Dev columns
+    rates_table = soup.find("table", id="rates-table")
+    assert rates_table is not None
+    rate_headers = [th.get_text(" ", strip=True) for th in rates_table.find("thead").find_all("th")]
+    assert rate_headers == ["Metric", "Mean", "Min", "Max", "Std Dev"]
+    rates_text = rates_table.get_text(" ", strip=True)
+    assert "LLM (non-programmatic)" in rates_text
+    assert "Overall" in rates_text
+    assert "Programmatic" in rates_text
+
+    # Runs summary table lists all 3 runs
+    runs_table = soup.find("table", id="runs-table")
+    assert runs_table is not None
+    runs_text = runs_table.get_text(" ", strip=True)
+    assert "Run 1" in runs_text
+    assert "Run 2" in runs_text
+    assert "Run 3" in runs_text
+
+    # Granular findings table shows per-run expandable match reasons & notes
+    findings_table = soup.find("table", id="findings-table")
+    disclosures = findings_table.find_all("details")
+    assert len(disclosures) == 3
+
+    # Finding 1 (programmatically covered) still displays its Run 1 LLM overlap match
+    f1_text = disclosures[0].get_text(" ", strip=True)
+    assert "Programmatic alt rule" in f1_text
+    assert "Static HTML check" in f1_text
+    assert "Run 1" in f1_text
+    assert "LLM overlap match on run 1" in f1_text
+    assert "Programmatic overlap note" in f1_text
+
+    # Finding 2 displays Run 1, Run 2 matches and Run 3 review note
+    f2_text = disclosures[1].get_text(" ", strip=True)
+    assert "LLM caught link in run 1" in f2_text
+    assert "LLM caught link in run 2" in f2_text
+    assert "Missed link on run 3" in f2_text
+
+    # Finding 3 (Global) displays Run 2 match
+    f3_text = disclosures[2].get_text(" ", strip=True)
+    assert "LLM caught global link in run 2" in f3_text
+
+
+def test_report_html_escapes_untrusted_text_for_xss_safety(tmp_path, monkeypatch):
+    """HTML/script payloads in workbook fields, match reasons, and notes are safely escaped."""
+    from bs4 import BeautifulSoup
+
+    monkeypatch.chdir(tmp_path)
+    url_home = "https://example.org/"
+    xss_title = '<script>alert("title-xss")</script> & <b>bold</b>'
+    xss_element = '<img src=x onerror="alert(1)">'
+    xss_reason = '<script>alert("reason-xss")</script>'
+    xss_notes = '"><svg onload=alert(2)>'
+
+    workbook = _write_workbook(
+        tmp_path / "audit.xlsx",
+        urls=[url_home],
+        defect_rows=[
+            {
+                "Sr. #": "1",
+                "element name": xss_element,
+                "Page name": "Home",
+                "Issue Title": xss_title,
+                "Steps to Reproduce": f"Open {url_home}",
+                "WCAG Sc": "2.4.4",
+            },
+        ],
+    )
+    snapshots_dir = _write_snapshots(tmp_path / "snapshots", {url_home: HOME_HTML})
+
+    def fake_model_call(prompt: str, _record: dict, _calls: list) -> str:
+        if "Click here" in prompt:
+            return json.dumps(
+                [
+                    {
+                        "text": "Click here",
+                        "is_clear": False,
+                        "reason": "Ambiguous link",
+                        "location_hint": "body",
+                        "recommended_fix": "Fix",
+                    }
+                ]
+            )
+        return "[]"
+
+    def fake_matcher_call(payload: dict, _record: dict, _calls: list) -> str:
+        candidates = payload["candidate_findings"]
+        if payload["source"] == "llm" and candidates:
+            return json.dumps(
+                {
+                    "decisions": [
+                        {
+                            "human_finding_id": "human-row-2",
+                            "finding_ids": [candidates[0]["finding_id"]],
+                            "match_reason": xss_reason,
+                            "review_notes": xss_notes,
+                        }
+                    ]
+                }
+            )
+        return json.dumps(
+            {
+                "decisions": [
+                    {
+                        "human_finding_id": "human-row-2",
+                        "finding_ids": [],
+                        "match_reason": "",
+                        "review_notes": "",
+                    }
+                ]
+            }
+        )
+
+    _fake_providers(
+        monkeypatch,
+        on_model_call=fake_model_call,
+        on_matcher_call=fake_matcher_call,
+    )
+
+    assert (
+        main(
+            [
+                "run",
+                "--snapshots",
+                str(snapshots_dir),
+                "--human-audit",
+                str(workbook),
+                "--max-cost-usd",
+                "1.00",
+                "--yes",
+            ]
+        )
+        == 0
+    )
+
+    eval_dirs = list((tmp_path / ".model-evaluation").iterdir())
+    html = (eval_dirs[0] / "report.html").read_text(encoding="utf-8")
+
+    # Raw injected tags must never appear unescaped in HTML
+    assert '<script>alert("title-xss")</script>' not in html
+    assert '<script>alert("reason-xss")</script>' not in html
+    assert '<img src=x onerror="alert(1)">' not in html
+    assert "<svg onload=alert(2)>" not in html
+
+    # Only the report's single inline <script> tag exists, and no <img> or <svg> elements were injected
+    soup = BeautifulSoup(html, "html.parser")
+    assert len(soup.find_all("script")) == 1
+    assert soup.find("img") is None
+    assert soup.find("svg") is None
+
+    # The escaped text is still faithfully readable in the findings table
+    findings_text = soup.find("table", id="findings-table").get_text(" ", strip=True)
+    assert 'alert("title-xss")' in findings_text
+    assert 'alert("reason-xss")' in findings_text
+    assert "<svg onload=alert(2)>" in findings_text
+
+
+
+
 
 
 
