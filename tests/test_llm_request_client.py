@@ -17,6 +17,7 @@ import pytest
 
 from entry_points.generate_report import generate_report
 from entry_points.run_pipeline import run_pipeline
+from processing_scripts.llm_client.request import LLMRequestClient, LLMRequestConfig
 
 PAGE = (
     "<html><head></head><body>"
@@ -129,3 +130,214 @@ def test_audit_and_report_send_the_right_request(tmp_path, monkeypatch, model):
         for request in requests[kind]:
             shape = {key: request[key] for key in SHAPE_KEYS if key in request}
             assert shape == EXPECTED[model][kind], kind
+
+
+SAMPLE_JSON_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "matches": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["matches"],
+    "additionalProperties": False,
+}
+
+
+def test_openai_call_passes_strict_json_schema_and_omits_when_unused(monkeypatch):
+    """OpenAI requests include strict response_format only when json_schema is given."""
+    recorded: list[dict] = []
+
+    class FakeOpenAI:
+        def __init__(self, **_):
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(create=self._create),
+            )
+
+        def _create(self, **kwargs):
+            recorded.append(kwargs)
+            return SimpleNamespace(
+                id="resp-openai-1",
+                model=kwargs["model"],
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content='{"matches": ["F-1"]}'),
+                        finish_reason="stop",
+                    )
+                ],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+            )
+
+    monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+    client = LLMRequestClient(
+        api_key="test-key",
+        request_config=LLMRequestConfig(
+            model="gpt-6-luna",
+            reasoning_effort="medium",
+            temperature=None,
+            max_output_tokens=2048,
+        ),
+    )
+
+    structured = client.call("Grade findings", json_schema=SAMPLE_JSON_SCHEMA)
+    plain = client.call("Grade findings")
+
+    assert structured["success"] is True
+    assert structured["response"] == '{"matches": ["F-1"]}'
+    assert structured["model"] == "gpt-6-luna"
+    assert structured["stop_reason"] == "stop"
+    assert structured["usage"]["input_tokens"] == 10
+    assert structured["usage"]["output_tokens"] == 5
+
+    assert recorded[0]["response_format"] == {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "response",
+            "schema": SAMPLE_JSON_SCHEMA,
+            "strict": True,
+        },
+    }
+    assert plain["success"] is True
+    assert "response_format" not in recorded[1]
+
+
+def test_anthropic_call_passes_json_schema_output_config_and_omits_when_unused(
+    monkeypatch,
+):
+    """Anthropic requests include output_config.format only when json_schema is given."""
+    recorded: list[dict] = []
+
+    class FakeAnthropic:
+        def __init__(self, **_):
+            self.messages = SimpleNamespace(create=self._create)
+
+        def _create(self, **kwargs):
+            recorded.append(kwargs)
+            return SimpleNamespace(
+                id="msg-anthropic-1",
+                model=kwargs["model"],
+                type="message",
+                content=[SimpleNamespace(type="text", text='{"matches": ["F-2"]}')],
+                usage=SimpleNamespace(input_tokens=12, output_tokens=7),
+                stop_reason="end_turn",
+            )
+
+    monkeypatch.setattr(anthropic, "Anthropic", FakeAnthropic)
+    client = LLMRequestClient(
+        api_key="test-key",
+        model="claude-haiku-4-5-20251001",
+    )
+
+    structured = client.call("Grade findings", json_schema=SAMPLE_JSON_SCHEMA)
+    plain = client.call("Grade findings")
+
+    assert structured["success"] is True
+    assert structured["response"] == '{"matches": ["F-2"]}'
+    assert structured["model"] == "claude-haiku-4-5-20251001"
+    assert structured["stop_reason"] == "end_turn"
+    assert structured["usage"]["input_tokens"] == 12
+    assert structured["usage"]["output_tokens"] == 7
+
+    assert recorded[0]["output_config"] == {
+        "format": {
+            "type": "json_schema",
+            "schema": SAMPLE_JSON_SCHEMA,
+        }
+    }
+    assert plain["success"] is True
+    assert "output_config" not in recorded[1]
+
+
+def test_anthropic_adaptive_thinking_preserves_effort_with_json_schema(monkeypatch):
+    """Anthropic adaptive thinking keeps output_config.effort alongside json_schema format."""
+    recorded: list[dict] = []
+
+    class FakeStream:
+        def __enter__(self):
+            return iter(
+                [
+                    SimpleNamespace(
+                        type="message_start",
+                        message=SimpleNamespace(
+                            id="msg-stream-1",
+                            model="claude-opus-4-6",
+                            type="message",
+                            usage=SimpleNamespace(input_tokens=20, output_tokens=0),
+                        ),
+                    ),
+                    SimpleNamespace(
+                        type="content_block_start",
+                        content_block=SimpleNamespace(type="text", text='{"matches":'),
+                    ),
+                    SimpleNamespace(
+                        type="content_block_delta",
+                        delta=SimpleNamespace(type="text_delta", text=' ["F-3"]}'),
+                    ),
+                    SimpleNamespace(
+                        type="message_delta",
+                        delta=SimpleNamespace(stop_reason="end_turn"),
+                        usage=SimpleNamespace(output_tokens=9),
+                    ),
+                    SimpleNamespace(type="message_stop"),
+                ]
+            )
+
+        def __exit__(self, *_):
+            return False
+
+    class FakeAnthropic:
+        def __init__(self, **_):
+            self.messages = SimpleNamespace(create=self._create)
+
+        def _create(self, **kwargs):
+            recorded.append(kwargs)
+            return FakeStream()
+
+    monkeypatch.setattr(anthropic, "Anthropic", FakeAnthropic)
+    client = LLMRequestClient(
+        api_key="test-key",
+        request_config=LLMRequestConfig(
+            model="claude-opus-4-6",
+            reasoning_effort="medium",
+            temperature=None,
+            max_output_tokens=4096,
+            adaptive_thinking=True,
+        ),
+    )
+
+    result = client.call("Grade findings", json_schema=SAMPLE_JSON_SCHEMA)
+
+    assert result["success"] is True
+    assert result["response"] == '{"matches": ["F-3"]}'
+    assert recorded[0]["stream"] is True
+    assert recorded[0]["output_config"] == {
+        "effort": "medium",
+        "format": {
+            "type": "json_schema",
+            "schema": SAMPLE_JSON_SCHEMA,
+        },
+    }
+
+
+def test_gemini_call_rejects_json_schema(monkeypatch):
+    """Gemini requests fail cleanly rather than silently ignoring json_schema."""
+    from google import genai
+
+    called = False
+
+    class FakeGenAI:
+        def __init__(self, **_):
+            self.models = SimpleNamespace(generate_content=self._generate)
+
+        def _generate(self, **_):
+            nonlocal called
+            called = True
+            raise AssertionError("Gemini SDK should not be called with json_schema")
+
+    monkeypatch.setattr(genai, "Client", FakeGenAI)
+    client = LLMRequestClient(api_key="test-key", model="gemini-2.5-flash")
+
+    result = client.call("Grade findings", json_schema=SAMPLE_JSON_SCHEMA)
+
+    assert called is False
+    assert result["success"] is False
+    assert "json_schema" in result["error"]
+    assert result["failure"]["type"] == "ValueError"
