@@ -9,6 +9,7 @@ from pathlib import Path
 import requests
 
 from processing_scripts.llm_client.presets import MODEL_PRESETS
+from vision_aid.evaluation.human_audit import import_all_human_findings
 from vision_aid.evaluation.matcher import DEFAULT_MATCHER_MODEL
 from vision_aid.evaluation.pricing import (
     DEFAULT_SCHEDULE,
@@ -16,12 +17,22 @@ from vision_aid.evaluation.pricing import (
     format_usd,
     positive_cost,
 )
-from vision_aid.evaluation.runner import DEFAULT_MODEL, run_evaluation
+from vision_aid.evaluation.runner import DEFAULT_MODEL, run_evaluation, select_target_urls
 from vision_aid.evaluation.snapshots import capture_snapshots, load_snapshots
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_HUMAN_AUDIT = PROJECT_ROOT / "Pristine Accessibility Defect Report.xlsx"
 DEFAULT_EVALUATION_ROOT = Path(".model-evaluation")
+
+
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("Run count must be an integer >= 1") from error
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("Run count must be an integer >= 1")
+    return parsed
 
 
 def _add_capture_subcommand(subparsers: argparse._SubParsersAction) -> None:
@@ -51,11 +62,22 @@ def _add_run_subcommand(subparsers: argparse._SubParsersAction) -> None:
         "run",
         help="run automated model evaluation against captured snapshots",
     )
-    run.add_argument(
+    source_group = run.add_mutually_exclusive_group(required=True)
+    source_group.add_argument(
         "--snapshots",
         type=Path,
-        required=True,
         help="path to a snapshots directory or snapshots.json manifest",
+    )
+    source_group.add_argument(
+        "--capture",
+        action="store_true",
+        help="capture fresh HTML snapshots before running evaluation (requires --output-dir)",
+    )
+    run.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="fresh directory where captured snapshots will be written (required with --capture)",
     )
     run.add_argument(
         "--human-audit",
@@ -74,6 +96,20 @@ def _add_run_subcommand(subparsers: argparse._SubParsersAction) -> None:
         choices=available_models,
         default=DEFAULT_MATCHER_MODEL,
         help="model used for unified matching (default: %(default)s)",
+    )
+    run.add_argument(
+        "-n",
+        "--runs",
+        type=_positive_int,
+        default=1,
+        help="number of evaluation runs to execute against the snapshots (default: %(default)s)",
+    )
+    run.add_argument(
+        "--url",
+        action="append",
+        dest="urls",
+        default=None,
+        help="restrict evaluation to a listed URL (repeatable)",
     )
     run.add_argument(
         "--max-cost-usd",
@@ -118,13 +154,26 @@ def _print_pre_spend_summary(
 
 
 def _handle_run(args: argparse.Namespace) -> int:
+    if args.capture:
+        if args.output_dir is None:
+            raise ValueError("--capture requires --output-dir")
+        if args.output_dir.exists():
+            raise FileExistsError(f"Output directory already exists: {args.output_dir}")
+    elif args.output_dir is not None:
+        raise ValueError("--output-dir cannot be used with --snapshots")
+
     schedule = PriceSchedule.load(DEFAULT_SCHEDULE)
-    page_html_by_url = load_snapshots(args.snapshots)
+    if args.capture:
+        available_urls = tuple(import_all_human_findings(args.human_audit).keys())
+    else:
+        available_urls = tuple(load_snapshots(args.snapshots).keys())
+    selected_urls = select_target_urls(available_urls, args.urls)
+
     _print_pre_spend_summary(
         model=args.model,
         matcher_model=args.matcher_model,
-        run_count=1,
-        page_count=len(page_html_by_url),
+        run_count=args.runs,
+        page_count=len(selected_urls),
         schedule=schedule,
         max_cost_usd=args.max_cost_usd,
     )
@@ -137,11 +186,19 @@ def _handle_run(args: argparse.Namespace) -> int:
             print("Aborted before making any API requests.")
             return 1
 
+    if args.capture:
+        capture_snapshots(args.human_audit, args.output_dir)
+        snapshots_path = args.output_dir
+    else:
+        snapshots_path = args.snapshots
+
     report, report_path = run_evaluation(
-        snapshots_path=args.snapshots,
+        snapshots_path=snapshots_path,
         human_audit_path=args.human_audit,
         model=args.model,
         matcher_model=args.matcher_model,
+        runs=args.runs,
+        urls=selected_urls,
         max_cost_usd=args.max_cost_usd,
         output_root=DEFAULT_EVALUATION_ROOT,
         schedule=schedule,

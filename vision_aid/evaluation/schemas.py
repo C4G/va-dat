@@ -136,6 +136,52 @@ class EvaluationRun:
 
 
 @dataclass(frozen=True)
+class RateStats:
+    """Summary statistics for a catch-rate metric across completed runs."""
+
+    mean: float
+    min: float
+    max: float
+    stdev: float | None
+    sample_size: int
+
+
+@dataclass(frozen=True)
+class FindingSeriesSummary:
+    """Per-human-finding catch frequency and matches aggregated across completed runs."""
+
+    finding: HumanFinding
+    programmatic_caught: bool
+    programmatic_matches: tuple[FindingPageMatch, ...]
+    completed_runs: int
+    llm_catch_count: int
+    overall_catch_count: int
+    llm_matches_by_run: tuple[tuple[int, tuple[FindingPageMatch, ...]], ...]
+
+    @property
+    def llm_catch_rate(self) -> float:
+        """Fraction of completed runs where the LLM caught this finding."""
+        return (self.llm_catch_count / self.completed_runs) if self.completed_runs else 0.0
+
+    @property
+    def overall_catch_rate(self) -> float:
+        """Fraction of completed runs where either source caught this finding."""
+        return (self.overall_catch_count / self.completed_runs) if self.completed_runs else 0.0
+
+
+@dataclass(frozen=True)
+class SeriesSummary:
+    """Aggregated multi-run metrics across all completed runs."""
+
+    completed_runs: int
+    programmatic_rate: float | None
+    llm_rate_stats: RateStats | None
+    overall_rate_stats: RateStats | None
+    mean_llm_cost_usd: Decimal
+    finding_summaries: tuple[FindingSeriesSummary, ...]
+
+
+@dataclass(frozen=True)
 class EvaluationReport:
     """Complete data model passed to the HTML report renderer."""
 
@@ -153,3 +199,4 @@ class EvaluationReport:
     total_cost_usd: Decimal
     programmatic_cache_reused_urls: tuple[str, ...]
     programmatic_cache_built_urls: tuple[str, ...]
+    series_summary: SeriesSummary

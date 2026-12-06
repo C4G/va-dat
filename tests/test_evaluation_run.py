@@ -991,3 +991,764 @@ def test_budget_guardrail_stops_early_and_writes_incomplete_report(tmp_path, mon
     assert "Incomplete" in html
     assert "Cost guardrail" in html
 
+
+def test_multi_run_series_computes_variance_and_catch_frequency(tmp_path, monkeypatch):
+    """-n 3 runs the model and LLM matcher 3 times, reuses programmatic cache, and reports stats."""
+    monkeypatch.chdir(tmp_path)
+    url_home = "https://example.org/"
+    workbook = _write_workbook(
+        tmp_path / "audit.xlsx",
+        urls=[url_home],
+        defect_rows=[
+            {
+                "Sr. #": "1",
+                "element name": "Hero image",
+                "Page name": "Home",
+                "Issue Title": "Missing alt text on hero image",
+                "Steps to Reproduce": f"Open {url_home}",
+                "WCAG Sc": "1.1.1",
+            },
+            {
+                "Sr. #": "2",
+                "element name": "Click here link",
+                "Page name": "Home",
+                "Issue Title": "Ambiguous link text",
+                "Steps to Reproduce": f"Open {url_home}",
+                "WCAG Sc": "2.4.4",
+            },
+            {
+                "Sr. #": "3",
+                "element name": "Skipped heading",
+                "Page name": "Home",
+                "Issue Title": "Heading hierarchy skip",
+                "Steps to Reproduce": f"Open {url_home}",
+                "WCAG Sc": "1.3.1",
+            },
+        ],
+    )
+    snapshots_dir = _write_snapshots(tmp_path / "snapshots", {url_home: HOME_HTML})
+
+    # Across 3 runs, programmatic always catches human-row-2 (1/3 = 33.3%).
+    # Non-programmatic findings are human-row-3 and human-row-4 (2 findings):
+    # - Run 1: LLM catches human-row-3 only -> LLM rate 1/2 (50.0%), Overall 2/3 (66.7%)
+    # - Run 2: LLM catches both -> LLM rate 2/2 (100.0%), Overall 3/3 (100.0%)
+    # - Run 3: LLM catches neither -> LLM rate 0/2 (0.0%), Overall 1/3 (33.3%)
+    # Stats across 3 runs:
+    # - LLM rate: mean 50.0%, min 0.0%, max 100.0%, sample stdev 50.0%
+    # - Overall rate: mean 66.7%, min 33.3%, max 100.0%, sample stdev 33.3%
+    # Per-finding LLM catch frequency:
+    # - human-row-2: 0/3
+    # - human-row-3: 2/3
+    # - human-row-4: 1/3
+    llm_matcher_run = {"count": 0}
+
+    def fake_model_call(prompt: str, _record: dict, _calls: list) -> str:
+        if "Click here" in prompt:
+            return json.dumps(
+                [
+                    {
+                        "text": "Click here",
+                        "is_clear": False,
+                        "reason": "Ambiguous link text",
+                        "location_hint": "body",
+                        "recommended_fix": "Describe target",
+                    },
+                    {
+                        "text": "Learn more",
+                        "is_clear": False,
+                        "reason": "Generic link text",
+                        "location_hint": "footer",
+                        "recommended_fix": "Describe destination",
+                    },
+                ]
+            )
+        return "[]"
+
+    def fake_matcher_call(payload: dict, _record: dict, _calls: list) -> str:
+        candidates = payload["candidate_findings"]
+        if payload["source"] == "programmatic":
+            alt_ids = [
+                c["finding_id"]
+                for c in candidates
+                if "alt" in c["problem"].lower() or "alt" in c["prompt"].lower()
+            ]
+            return json.dumps(
+                {
+                    "decisions": [
+                        {
+                            "human_finding_id": "human-row-2",
+                            "finding_ids": alt_ids[:1],
+                            "match_reason": "Programmatic alt check",
+                            "review_notes": "",
+                        },
+                        {
+                            "human_finding_id": "human-row-3",
+                            "finding_ids": [],
+                            "match_reason": "",
+                            "review_notes": "",
+                        },
+                        {
+                            "human_finding_id": "human-row-4",
+                            "finding_ids": [],
+                            "match_reason": "",
+                            "review_notes": "",
+                        },
+                    ]
+                }
+            )
+
+        llm_matcher_run["count"] += 1
+        run_idx = llm_matcher_run["count"]
+        cand_ids = [c["finding_id"] for c in candidates]
+        row3_ids = cand_ids[:1] if run_idx in (1, 2) and cand_ids else []
+        row4_ids = cand_ids[1:2] if run_idx == 2 and len(cand_ids) > 1 else []
+        return json.dumps(
+            {
+                "decisions": [
+                    {
+                        "human_finding_id": "human-row-2",
+                        "finding_ids": [],
+                        "match_reason": "",
+                        "review_notes": "",
+                    },
+                    {
+                        "human_finding_id": "human-row-3",
+                        "finding_ids": row3_ids,
+                        "match_reason": f"Matched link in run {run_idx}" if row3_ids else "",
+                        "review_notes": "",
+                    },
+                    {
+                        "human_finding_id": "human-row-4",
+                        "finding_ids": row4_ids,
+                        "match_reason": f"Matched heading in run {run_idx}" if row4_ids else "",
+                        "review_notes": "",
+                    },
+                ]
+            }
+        )
+
+    calls = _fake_providers(
+        monkeypatch,
+        on_model_call=fake_model_call,
+        on_matcher_call=fake_matcher_call,
+    )
+
+    exit_code = main(
+        [
+            "run",
+            "--snapshots",
+            str(snapshots_dir),
+            "--human-audit",
+            str(workbook),
+            "-n",
+            "3",
+            "--max-cost-usd",
+            "5.00",
+            "--yes",
+        ]
+    )
+
+    assert exit_code == 0
+
+    # Programmatic matcher ran once; LLM matcher ran 3 times (once per run).
+    prog_calls = [c for c in calls if c["is_matcher"] and c["payload"]["source"] == "programmatic"]
+    llm_matcher_calls = [c for c in calls if c["is_matcher"] and c["payload"]["source"] == "llm"]
+    assert len(prog_calls) == 1
+    assert len(llm_matcher_calls) == 3
+
+    eval_dirs = list((tmp_path / ".model-evaluation").iterdir())
+    assert len(eval_dirs) == 1
+    html = (eval_dirs[0] / "report.html").read_text(encoding="utf-8")
+
+    # Runs summary shows all 3 completed runs.
+    assert "Runs: 3/3" in html
+    assert "Run 1" in html
+    assert "Run 2" in html
+    assert "Run 3" in html
+
+    # Multi-run statistics (mean, min, max, sample stdev) for LLM and Overall rates.
+    assert "50.0%" in html  # LLM mean & stdev
+    assert "66.7%" in html  # Overall mean
+    assert "0.0%" in html  # LLM min
+    assert "100.0%" in html  # LLM & Overall max
+    assert "33.3%" in html  # Overall min & stdev
+
+    # Per-finding catch frequencies (k/N).
+    assert "2/3" in html
+    assert "1/3" in html
+    assert "0/3" in html
+
+
+def test_run_rejects_non_positive_runs_count(tmp_path):
+    """-n / --runs must be an integer >= 1."""
+    with pytest.raises(SystemExit) as exc:
+        main(["run", "--snapshots", str(tmp_path), "--max-cost-usd", "1.00", "-n", "0"])
+    assert exc.value.code != 0
+
+
+def test_multi_run_continues_after_provider_and_matcher_failures(tmp_path, monkeypatch):
+    """Provider errors and matcher failures mark that run incomplete and continue to remaining runs."""
+    monkeypatch.chdir(tmp_path)
+    url_home = "https://example.org/"
+    workbook = _write_workbook(
+        tmp_path / "audit.xlsx",
+        urls=[url_home],
+        defect_rows=[
+            {
+                "Sr. #": "1",
+                "element name": "Click here link",
+                "Page name": "Home",
+                "Issue Title": "Ambiguous link text",
+                "Steps to Reproduce": f"Open {url_home}",
+                "WCAG Sc": "2.4.4",
+            },
+        ],
+    )
+    snapshots_dir = _write_snapshots(tmp_path / "snapshots", {url_home: HOME_HTML})
+
+    # Pre-seed programmatic cache so only model + LLM matcher calls happen.
+    (snapshots_dir / "programmatic-matches.json").write_text(
+        json.dumps(
+            {
+                "pages": {
+                    url_home: {
+                        "matcher_model": "gpt-6-luna",
+                        "programmatic_findings": [],
+                        "decisions": {
+                            "human-row-2": {"finding_ids": [], "match_reason": "", "review_notes": ""},
+                        },
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    link_prompt_calls = {"count": 0}
+    matcher_calls = {"count": 0}
+
+    def fake_model_call(prompt: str, _record: dict, _calls: list) -> str:
+        if "Click here" in prompt:
+            link_prompt_calls["count"] += 1
+            if link_prompt_calls["count"] == 2:
+                raise RuntimeError("transient provider outage")
+            return json.dumps(
+                [
+                    {
+                        "text": "Click here",
+                        "is_clear": False,
+                        "reason": "Ambiguous link text",
+                        "location_hint": "body",
+                        "recommended_fix": "Describe target",
+                    }
+                ]
+            )
+        return "[]"
+
+    def fake_matcher_call(payload: dict, _record: dict, _calls: list) -> str:
+        matcher_calls["count"] += 1
+        # Run 1 -> matcher call 1 (succeeds, catches finding)
+        # Run 2 -> fails on model call before matcher
+        # Run 3 -> matcher calls 2 and 3 (both invalid JSON -> fails after retry)
+        # Run 4 -> matcher call 4 (succeeds, misses finding)
+        if matcher_calls["count"] in (2, 3):
+            return "not-valid-json"
+        candidates = payload["candidate_findings"]
+        if matcher_calls["count"] == 1 and candidates:
+            return json.dumps(
+                {
+                    "decisions": [
+                        {
+                            "human_finding_id": "human-row-2",
+                            "finding_ids": [candidates[0]["finding_id"]],
+                            "match_reason": "Matched in run 1",
+                            "review_notes": "",
+                        }
+                    ]
+                }
+            )
+        return json.dumps(
+            {
+                "decisions": [
+                    {
+                        "human_finding_id": "human-row-2",
+                        "finding_ids": [],
+                        "match_reason": "",
+                        "review_notes": "",
+                    }
+                ]
+            }
+        )
+
+    _fake_providers(
+        monkeypatch,
+        on_model_call=fake_model_call,
+        on_matcher_call=fake_matcher_call,
+    )
+
+    exit_code = main(
+        [
+            "run",
+            "--snapshots",
+            str(snapshots_dir),
+            "--human-audit",
+            str(workbook),
+            "--runs",
+            "4",
+            "--max-cost-usd",
+            "5.00",
+            "--yes",
+        ]
+    )
+
+    # Fewer than 4 runs completed -> non-zero exit.
+    assert exit_code != 0
+
+    eval_dirs = list((tmp_path / ".model-evaluation").iterdir())
+    assert len(eval_dirs) == 1
+    html = (eval_dirs[0] / "report.html").read_text(encoding="utf-8")
+
+    # 2 of 4 runs completed (Runs 1 and 4); Runs 2 and 3 recorded as incomplete with reasons.
+    assert "Runs: 2/4" in html
+    assert "Run 1" in html
+    assert "Run 2" in html
+    assert "Run 3" in html
+    assert "Run 4" in html
+    assert "transient provider outage" in html
+    assert "Incomplete" in html
+    # Across 2 completed runs (100% and 0%): mean 50.0%, catch frequency 1/2.
+    assert "50.0%" in html
+    assert "1/2" in html
+
+
+def test_multi_run_stops_early_when_budget_exhausted(tmp_path, monkeypatch):
+    """Reaching --max-cost-usd stops the series early, writes report.html, and exits non-zero."""
+    monkeypatch.chdir(tmp_path)
+    url_home = "https://example.org/"
+    workbook = _write_workbook(
+        tmp_path / "audit.xlsx",
+        urls=[url_home],
+        defect_rows=[
+            {
+                "Sr. #": "1",
+                "element name": "Click here link",
+                "Page name": "Home",
+                "Issue Title": "Ambiguous link text",
+                "Steps to Reproduce": f"Open {url_home}",
+                "WCAG Sc": "2.4.4",
+            },
+        ],
+    )
+    snapshots_dir = _write_snapshots(tmp_path / "snapshots", {url_home: HOME_HTML})
+
+    # Pre-seed programmatic cache so budget goes solely to model + LLM matcher runs.
+    (snapshots_dir / "programmatic-matches.json").write_text(
+        json.dumps(
+            {
+                "pages": {
+                    url_home: {
+                        "matcher_model": "gpt-6-luna",
+                        "programmatic_findings": [],
+                        "decisions": {
+                            "human-row-2": {"finding_ids": [], "match_reason": "", "review_notes": ""},
+                        },
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Each request with 100k input + 20k output tokens on haiku/luna ($0.10/M in, $0.50/M out)
+    # costs $0.02. HOME_HTML triggers 5 prompts + 1 matcher = $0.12/run.
+    # Setting --max-cost-usd 0.15 lets Run 1 complete ($0.12) and stops during Run 2 before Run 3.
+    def fake_model_call(prompt: str, _record: dict, _calls: list) -> str:
+        if "Click here" in prompt:
+            return json.dumps(
+                [
+                    {
+                        "text": "Click here",
+                        "is_clear": False,
+                        "reason": "Ambiguous link text",
+                        "location_hint": "body",
+                        "recommended_fix": "Describe target",
+                    }
+                ]
+            )
+        return "[]"
+
+    calls = _fake_providers(
+        monkeypatch,
+        on_model_call=fake_model_call,
+        input_tokens=100_000,
+        output_tokens=20_000,
+    )
+
+    exit_code = main(
+        [
+            "run",
+            "--snapshots",
+            str(snapshots_dir),
+            "--human-audit",
+            str(workbook),
+            "-n",
+            "3",
+            "--max-cost-usd",
+            "0.15",
+            "--yes",
+        ]
+    )
+
+    assert exit_code != 0
+
+    eval_dirs = list((tmp_path / ".model-evaluation").iterdir())
+    assert len(eval_dirs) == 1
+    html = (eval_dirs[0] / "report.html").read_text(encoding="utf-8")
+
+    # Run 1 completed, Run 2 hit budget guardrail, Run 3 was never started.
+    assert "Runs: 1/3" in html
+    assert "Run 1" in html
+    assert "Run 2" in html
+    assert "Run 3" not in html
+    assert "Cost guardrail" in html
+    # Only 1 LLM matcher call completed (Run 1); Run 2 stopped before finishing.
+    llm_matcher_calls = [c for c in calls if c["is_matcher"]]
+    assert len(llm_matcher_calls) == 1
+
+
+def test_run_with_capture_downloads_snapshots_and_evaluates_under_one_prompt(
+    tmp_path, monkeypatch
+):
+    """--capture --output-dir prompts once, captures fresh HTML snapshots, and runs evaluation."""
+    monkeypatch.chdir(tmp_path)
+    url_home = "https://example.org/"
+    url_about = "https://example.org/about/"
+    workbook = _write_workbook(
+        tmp_path / "audit.xlsx",
+        urls=[url_home, url_about],
+        defect_rows=[
+            {
+                "Sr. #": "1",
+                "element name": "Hero image",
+                "Page name": "Home",
+                "Issue Title": "Missing alt text on hero image",
+                "Steps to Reproduce": f"Open {url_home}",
+                "WCAG Sc": "1.1.1",
+            },
+            {
+                "Sr. #": "2",
+                "element name": "Read more link",
+                "Page name": "About",
+                "Issue Title": "Vague about link",
+                "Steps to Reproduce": f"Open {url_about}",
+                "WCAG Sc": "2.4.4",
+            },
+        ],
+    )
+    output_dir = tmp_path / "fresh-snapshots"
+
+    fetched_urls: list[str] = []
+
+    def fake_get(url: str, **_kwargs):
+        fetched_urls.append(url)
+        body = HOME_HTML if url == url_home else ABOUT_HTML
+        return SimpleNamespace(
+            content=body.encode("utf-8"),
+            raise_for_status=lambda: None,
+        )
+
+    monkeypatch.setattr("vision_aid.evaluation.snapshots.requests.get", fake_get)
+    calls = _fake_providers(monkeypatch)
+
+    prompts_seen: list[str] = []
+
+    def fake_input(prompt: str) -> str:
+        prompts_seen.append(prompt)
+        return "yes"
+
+    monkeypatch.setattr("builtins.input", fake_input)
+
+    exit_code = main(
+        [
+            "run",
+            "--capture",
+            "--output-dir",
+            str(output_dir),
+            "--human-audit",
+            str(workbook),
+            "--max-cost-usd",
+            "2.00",
+        ]
+    )
+
+    assert exit_code == 0
+    assert len(prompts_seen) == 1
+    assert fetched_urls == [url_home, url_about]
+    assert (output_dir / "snapshots.json").is_file()
+    assert (output_dir / "page-001.html").is_file()
+    assert (output_dir / "page-002.html").is_file()
+    assert (output_dir / "programmatic-matches.json").is_file()
+    assert len(calls) > 0
+
+    eval_dirs = list((tmp_path / ".model-evaluation").iterdir())
+    assert len(eval_dirs) == 1
+    assert [p.name for p in eval_dirs[0].rglob("*")] == ["report.html"]
+
+
+def test_run_capture_flag_validation_rejects_invalid_combinations_before_spending(
+    tmp_path, monkeypatch
+):
+    """--capture/--snapshots/--output-dir constraints are enforced before any HTTP or LLM calls."""
+    monkeypatch.chdir(tmp_path)
+    url_home = "https://example.org/"
+    workbook = _write_workbook(
+        tmp_path / "audit.xlsx",
+        urls=[url_home],
+        defect_rows=[
+            {
+                "Sr. #": "1",
+                "element name": "Hero image",
+                "Page name": "Home",
+                "Issue Title": "Missing alt text",
+                "Steps to Reproduce": f"Open {url_home}",
+                "WCAG Sc": "1.1.1",
+            },
+        ],
+    )
+    existing_dir = tmp_path / "existing-snapshots"
+    _write_snapshots(existing_dir, {url_home: HOME_HTML})
+
+    http_called = {"count": 0}
+
+    def fail_get(*_args, **_kwargs):
+        http_called["count"] += 1
+        raise AssertionError("HTTP fetch should not happen on invalid CLI flags")
+
+    monkeypatch.setattr("vision_aid.evaluation.snapshots.requests.get", fail_get)
+    calls = _fake_providers(monkeypatch)
+
+    # 1. --capture without --output-dir
+    with pytest.raises(SystemExit) as exc1:
+        main(["run", "--capture", "--human-audit", str(workbook), "--max-cost-usd", "1.00", "--yes"])
+    assert exc1.value.code != 0
+
+    # 2. --capture paired with --snapshots (mutually exclusive)
+    with pytest.raises(SystemExit) as exc2:
+        main(
+            [
+                "run",
+                "--capture",
+                "--snapshots",
+                str(existing_dir),
+                "--output-dir",
+                str(tmp_path / "out"),
+                "--human-audit",
+                str(workbook),
+                "--max-cost-usd",
+                "1.00",
+                "--yes",
+            ]
+        )
+    assert exc2.value.code != 0
+
+    # 3. --snapshots paired with --output-dir
+    with pytest.raises(SystemExit) as exc3:
+        main(
+            [
+                "run",
+                "--snapshots",
+                str(existing_dir),
+                "--output-dir",
+                str(tmp_path / "out"),
+                "--human-audit",
+                str(workbook),
+                "--max-cost-usd",
+                "1.00",
+                "--yes",
+            ]
+        )
+    assert exc3.value.code != 0
+
+    # 4. --capture with an already-existing --output-dir (rejected before prompting/downloading/spending)
+    with pytest.raises(SystemExit) as exc4:
+        main(
+            [
+                "run",
+                "--capture",
+                "--output-dir",
+                str(existing_dir),
+                "--human-audit",
+                str(workbook),
+                "--max-cost-usd",
+                "1.00",
+                "--yes",
+            ]
+        )
+    assert exc4.value.code != 0
+
+    assert http_called["count"] == 0
+    assert calls == []
+
+
+def test_url_subset_run_lazily_populates_cache_and_full_run_reuses_it(
+    tmp_path, monkeypatch
+):
+    """--url evaluates only requested URLs, caches them lazily, and a subsequent full run reuses them."""
+    monkeypatch.chdir(tmp_path)
+    url_home = "https://example.org/"
+    url_about = "https://example.org/about/"
+    url_contact = "https://example.org/contact/"
+    workbook = _write_workbook(
+        tmp_path / "audit.xlsx",
+        urls=[url_home, url_about, url_contact],
+        defect_rows=[
+            {
+                "Sr. #": "1",
+                "element name": "Hero image",
+                "Page name": "Home",
+                "Issue Title": "Missing alt text on hero image",
+                "Steps to Reproduce": f"Open {url_home}",
+                "WCAG Sc": "1.1.1",
+            },
+            {
+                "Sr. #": "2",
+                "element name": "Read more link",
+                "Page name": "About",
+                "Issue Title": "Vague about link",
+                "Steps to Reproduce": f"Open {url_about}",
+                "WCAG Sc": "2.4.4",
+            },
+            {
+                "Sr. #": "3",
+                "element name": "Contact link",
+                "Page name": "Contact",
+                "Issue Title": "Vague contact link",
+                "Steps to Reproduce": f"Open {url_contact}",
+                "WCAG Sc": "2.4.4",
+            },
+        ],
+    )
+    snapshots_dir = _write_snapshots(
+        tmp_path / "snapshots",
+        {url_home: HOME_HTML, url_about: ABOUT_HTML, url_contact: ABOUT_HTML},
+    )
+
+    calls = _fake_providers(monkeypatch)
+
+    # First: subset run with two repeatable --url flags (home + about, excluding contact).
+    exit_subset = main(
+        [
+            "run",
+            "--snapshots",
+            str(snapshots_dir),
+            "--human-audit",
+            str(workbook),
+            "--url",
+            url_home,
+            "--url",
+            url_about,
+            "--max-cost-usd",
+            "2.00",
+            "--yes",
+        ]
+    )
+    assert exit_subset == 0
+
+    prog_urls_first = [
+        c["payload"]["source_url"]
+        for c in calls
+        if c["is_matcher"] and c["payload"]["source"] == "programmatic"
+    ]
+    assert prog_urls_first == [url_home, url_about]
+
+    cache_path = snapshots_dir / "programmatic-matches.json"
+    cache_after_subset = json.loads(cache_path.read_text(encoding="utf-8"))
+    assert set(cache_after_subset["pages"].keys()) == {url_home, url_about}
+
+    eval_dirs = sorted((tmp_path / ".model-evaluation").iterdir())
+    assert len(eval_dirs) == 1
+    subset_html = (eval_dirs[0] / "report.html").read_text(encoding="utf-8")
+    assert "Pages: 2" in subset_html
+    assert "Missing alt text on hero image" in subset_html
+    assert "Vague about link" in subset_html
+    assert "Vague contact link" not in subset_html
+
+    # Second: full run (no --url) reuses home & about from cache and only matches contact!
+    calls.clear()
+    exit_full = main(
+        [
+            "run",
+            "--snapshots",
+            str(snapshots_dir),
+            "--human-audit",
+            str(workbook),
+            "--max-cost-usd",
+            "2.00",
+            "--yes",
+        ]
+    )
+    assert exit_full == 0
+
+    prog_urls_second = [
+        c["payload"]["source_url"]
+        for c in calls
+        if c["is_matcher"] and c["payload"]["source"] == "programmatic"
+    ]
+    assert prog_urls_second == [url_contact]
+
+    cache_after_full = json.loads(cache_path.read_text(encoding="utf-8"))
+    assert set(cache_after_full["pages"].keys()) == {url_home, url_about, url_contact}
+
+    eval_dirs = sorted((tmp_path / ".model-evaluation").iterdir())
+    assert len(eval_dirs) == 2
+    full_html = (eval_dirs[1] / "report.html").read_text(encoding="utf-8")
+    assert "Pages: 3" in full_html
+    assert "Vague contact link" in full_html
+
+
+def test_url_filter_rejects_unknown_url_before_spending(tmp_path, monkeypatch, capsys):
+    """Passing an unknown --url fails cleanly before confirmation or any API calls."""
+    monkeypatch.chdir(tmp_path)
+    url_home = "https://example.org/"
+    workbook = _write_workbook(
+        tmp_path / "audit.xlsx",
+        urls=[url_home],
+        defect_rows=[
+            {
+                "Sr. #": "1",
+                "element name": "Hero image",
+                "Page name": "Home",
+                "Issue Title": "Missing alt text",
+                "Steps to Reproduce": f"Open {url_home}",
+                "WCAG Sc": "1.1.1",
+            },
+        ],
+    )
+    snapshots_dir = _write_snapshots(tmp_path / "snapshots", {url_home: HOME_HTML})
+    calls = _fake_providers(monkeypatch)
+
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "run",
+                "--snapshots",
+                str(snapshots_dir),
+                "--human-audit",
+                str(workbook),
+                "--url",
+                "https://example.org/does-not-exist/",
+                "--max-cost-usd",
+                "1.00",
+                "--yes",
+            ]
+        )
+
+    assert exc.value.code != 0
+    assert "https://example.org/does-not-exist/" in capsys.readouterr().err
+    assert calls == []
+    assert not (tmp_path / ".model-evaluation").exists()
+
+
+
+
+
