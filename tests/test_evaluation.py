@@ -46,8 +46,8 @@ _OBJECT_PROMPT_MARKERS = (
 )
 
 
-def _write_workbook(path: Path, urls: list[str], defect_rows: list[dict[str, str]]) -> Path:
-    """Create a realistic Excel audit workbook (intentionally shuffled column order)."""
+def _write_audit_excel(path: Path, urls: list[str], defect_rows: list[dict[str, str]]) -> Path:
+    """Create a realistic Excel audit file (intentionally shuffled column order)."""
     headers = [
         "Issue Title",
         "Page name",
@@ -59,27 +59,27 @@ def _write_workbook(path: Path, urls: list[str], defect_rows: list[dict[str, str
         "Recommendation for Fix",
         "Sr. #",
     ]
-    workbook = openpyxl.Workbook()
-    workbook.remove(workbook.active)
+    excel = openpyxl.Workbook()
+    excel.remove(excel.active)
 
-    url_sheet = workbook.create_sheet("URL list")
+    url_sheet = excel.create_sheet("URL list")
     url_sheet.append(["Page", "URL"])
     for idx, url in enumerate(urls, start=1):
         url_sheet.append([f"Page {idx}", url])
 
-    defect_sheet = workbook.create_sheet("Defect report")
+    defect_sheet = excel.create_sheet("Defect report")
     defect_sheet.append(headers)
     for row in defect_rows:
         defect_sheet.append([row.get(header, "") for header in headers])
 
-    workbook.save(path)
-    workbook.close()
+    excel.save(path)
+    excel.close()
     return path
 
 
 def _sample_audit(path: Path) -> Path:
     """Write a two-page audit with one programmatic-style, one LLM-style, and one Global finding."""
-    return _write_workbook(
+    return _write_audit_excel(
         path,
         urls=[URL_HOME, URL_ABOUT],
         defect_rows=[

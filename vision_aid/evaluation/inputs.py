@@ -1,4 +1,4 @@
-"""Human audit workbook parsing and HTML snapshot capture/loading."""
+"""Human audit Excel parsing and HTML snapshot capture/loading."""
 
 from __future__ import annotations
 
@@ -30,11 +30,11 @@ DEFAULT_TIMEOUT_SECONDS = 30
 SNAPSHOTS_FILENAME = "snapshots.json"
 
 
-def _read_sheet_rows(workbook: openpyxl.Workbook, name: str):
-    """Return `(headers, row_iter)` for a required workbook tab."""
-    if name not in workbook.sheetnames:
+def _read_sheet_rows(excel: openpyxl.Workbook, name: str):
+    """Return `(headers, row_iter)` for a required Excel tab."""
+    if name not in excel.sheetnames:
         raise ValueError(f"Human audit is missing required '{name}' tab")
-    rows = workbook[name].iter_rows(values_only=True)
+    rows = excel[name].iter_rows(values_only=True)
     header_row = next(rows, None)
     if header_row is None:
         raise ValueError(f"Human audit {name} has no header row")
@@ -42,10 +42,10 @@ def _read_sheet_rows(workbook: openpyxl.Workbook, name: str):
 
 
 def load_human_findings(path: Path) -> dict[str, tuple[HumanFinding, ...]]:
-    """Read URLs and Defect report rows in one workbook open, grouped by page URL."""
-    workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    """Read URLs and Defect report rows in one Excel file open, grouped by page URL."""
+    excel = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
-        url_headers, url_rows = _read_sheet_rows(workbook, URL_LIST_SHEET)
+        url_headers, url_rows = _read_sheet_rows(excel, URL_LIST_SHEET)
         if "URL" not in url_headers:
             raise ValueError("Human audit URL list has no URL column")
         url_col = url_headers.index("URL")
@@ -61,7 +61,7 @@ def load_human_findings(path: Path) -> dict[str, tuple[HumanFinding, ...]]:
         if len(urls) != len(set(urls)):
             raise ValueError("Human audit URL list contains duplicate target URLs")
 
-        defect_headers, defect_rows = _read_sheet_rows(workbook, DEFECT_SHEET)
+        defect_headers, defect_rows = _read_sheet_rows(excel, DEFECT_SHEET)
         missing = [h for h in REQUIRED_DEFECT_HEADERS if h not in defect_headers]
         if missing:
             raise ValueError(
@@ -98,7 +98,7 @@ def load_human_findings(path: Path) -> dict[str, tuple[HumanFinding, ...]]:
                 )
             )
     finally:
-        workbook.close()
+        excel.close()
 
     if not findings:
         raise ValueError("Human audit has no human findings")
