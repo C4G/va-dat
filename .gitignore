@@ -214,3 +214,7 @@ ci-output/
 
 # Stray git worktrees — never belong in the index
 .claude/worktrees/
+
+# Model evaluation inputs and outputs
+.model-evaluation/
+Pristine Accessibility Defect Report.xlsx
