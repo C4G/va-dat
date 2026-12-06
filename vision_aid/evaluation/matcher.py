@@ -35,7 +35,12 @@ MATCHER_DECISION_SCHEMA: dict[str, Any] = {
                     "match_reason": {"type": "string"},
                     "review_notes": {"type": "string"},
                 },
-                "required": ["human_finding_id", "finding_ids", "match_reason", "review_notes"],
+                "required": [
+                    "human_finding_id",
+                    "finding_ids",
+                    "match_reason",
+                    "review_notes",
+                ],
                 "additionalProperties": False,
             },
         },
@@ -85,10 +90,12 @@ def validate_matcher_response(
 ) -> dict[str, MatchDecision]:
     """Validate one matcher JSON response and return decisions keyed by human_finding_id.
 
-    Raises ValueError naming the first validation error (used on retry).
+    Raises ValueError or TypeError naming the first validation error (used on retry).
     """
-    if not isinstance(response, dict) or not isinstance(response.get("decisions"), list):
-        raise ValueError("response must be a JSON object with a 'decisions' list")
+    if not isinstance(response, dict) or not isinstance(
+        response.get("decisions"), list
+    ):
+        raise TypeError("response must be a JSON object with a 'decisions' list")
 
     human_id_set = set(human_ids)
     decided: dict[str, MatchDecision] = {}
@@ -96,7 +103,7 @@ def validate_matcher_response(
 
     for entry in response["decisions"]:
         if not isinstance(entry, dict):
-            raise ValueError("each decision must be a JSON object")
+            raise TypeError("each decision must be a JSON object")
         human_id = entry.get("human_finding_id")
         if not isinstance(human_id, str) or human_id not in human_id_set:
             raise ValueError(f"unknown human_finding_id: {human_id!r}")
@@ -105,12 +112,14 @@ def validate_matcher_response(
 
         raw_ids = entry.get("finding_ids")
         if not isinstance(raw_ids, list):
-            raise ValueError(f"finding_ids for {human_id!r} must be a list")
+            raise TypeError(f"finding_ids for {human_id!r} must be a list")
         ids = [str(item).strip() for item in raw_ids if str(item).strip()]
 
         unknown = sorted(set(ids) - known_finding_ids)
         if unknown:
-            raise ValueError(f"unknown finding_id(s) for {human_id!r}: {', '.join(unknown)}")
+            raise ValueError(
+                f"unknown finding_id(s) for {human_id!r}: {', '.join(unknown)}"
+            )
         if len(ids) != len(set(ids)):
             raise ValueError(f"duplicate finding_id listed for {human_id!r}")
         for fid in ids:
@@ -123,7 +132,9 @@ def validate_matcher_response(
         match_reason = str(entry.get("match_reason") or "").strip()
         review_notes = str(entry.get("review_notes") or "").strip()
         if ids and not match_reason:
-            raise ValueError(f"match_reason must be non-empty when finding_ids is non-empty for {human_id!r}")
+            raise ValueError(
+                f"match_reason must be non-empty when finding_ids is non-empty for {human_id!r}"
+            )
 
         decided[human_id] = MatchDecision(
             human_finding_id=human_id,
@@ -134,7 +145,9 @@ def validate_matcher_response(
 
     missing = [hid for hid in human_ids if hid not in decided]
     if missing:
-        raise ValueError(f"missing decision for human_finding_id(s): {', '.join(missing)}")
+        raise ValueError(
+            f"missing decision for human_finding_id(s): {', '.join(missing)}"
+        )
 
     return decided
 
@@ -189,7 +202,9 @@ class Matcher:
             "source": source,
             "source_url": page_url,
             "human_findings": [_serialize_human_finding(hf) for hf in human_findings],
-            "candidate_findings": [_serialize_candidate_finding(cf) for cf in candidate_findings],
+            "candidate_findings": [
+                _serialize_candidate_finding(cf) for cf in candidate_findings
+            ],
         }
         if page_evidence is not None:
             payload["page_evidence"] = page_evidence
@@ -223,7 +238,7 @@ class Matcher:
                     raise ValueError(f"request failed: {result.get('error')}")
                 parsed = json.loads(str(result.get("response") or ""))
                 return validate_matcher_response(parsed, human_ids, known_ids)
-            except ValueError as err:
+            except (ValueError, TypeError) as err:
                 last_error = str(err)
 
         raise MatcherFailure(f"{role} failed for {page_url}: {last_error}")

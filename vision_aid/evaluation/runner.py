@@ -22,9 +22,15 @@ from processing_scripts.llm.slicers import get_slicer, is_empty_slice
 from processing_scripts.llm.templates import fill_template
 from processing_scripts.llm_client.presets import MODEL_PRESETS
 from processing_scripts.llm_client.request import LLMRequestClient
-from processing_scripts.llm_preprocessing.forms_checklist_02 import extract as cl02_extract
-from processing_scripts.llm_preprocessing.nontext_checklist_03 import extract as cl03_extract
-from processing_scripts.llm_preprocessing.semantic_checklist_01 import extract as cl01_extract
+from processing_scripts.llm_preprocessing.forms_checklist_02 import (
+    extract as cl02_extract,
+)
+from processing_scripts.llm_preprocessing.nontext_checklist_03 import (
+    extract as cl03_extract,
+)
+from processing_scripts.llm_preprocessing.semantic_checklist_01 import (
+    extract as cl01_extract,
+)
 from vision_aid.evaluation.human_audit import import_all_human_findings
 from vision_aid.evaluation.matcher import DEFAULT_MATCHER_MODEL, Matcher, MatcherFailure
 from vision_aid.evaluation.normalization import normalize_prompt_response
@@ -39,7 +45,7 @@ from vision_aid.evaluation.programmatic import (
     resolve_programmatic_matches,
     run_programmatic_checks,
 )
-from vision_aid.evaluation.report import write_report
+from vision_aid.evaluation.reporting import write_report
 from vision_aid.evaluation.schemas import (
     EvaluationReport,
     EvaluationRole,
@@ -254,13 +260,23 @@ def summarize_series(runs: Sequence[EvaluationRun]) -> SeriesSummary:
             finding_summaries=(),
         )
 
-    llm_rates = [r.score.llm_rate for r in completed if r.score is not None and r.score.llm_rate is not None]
+    llm_rates = [
+        r.score.llm_rate
+        for r in completed
+        if r.score is not None and r.score.llm_rate is not None
+    ]
     overall_rates = [r.score.overall_rate for r in completed if r.score is not None]
-    prog_rate = completed[0].score.programmatic_rate if completed[0].score is not None else None
-    mean_llm_cost = sum((r.llm_cost_usd for r in completed), Decimal(0)) / Decimal(len(completed))
+    prog_rate = (
+        completed[0].score.programmatic_rate if completed[0].score is not None else None
+    )
+    mean_llm_cost = sum((r.llm_cost_usd for r in completed), Decimal(0)) / Decimal(
+        len(completed)
+    )
 
     finding_order: list[str] = []
-    finding_meta: dict[str, tuple[HumanFinding, bool, tuple[FindingPageMatch, ...]]] = {}
+    finding_meta: dict[
+        str, tuple[HumanFinding, bool, tuple[FindingPageMatch, ...]]
+    ] = {}
     llm_counts: dict[str, int] = {}
     overall_counts: dict[str, int] = {}
     llm_matches_by_run: dict[str, list[tuple[int, tuple[FindingPageMatch, ...]]]] = {}
@@ -414,8 +430,10 @@ def _execute_single_run(
                 incomplete_reason=str(exc),
                 score=None,
                 findings=(),
-                llm_cost_usd=budget.cost_for(EvaluationRole.MODEL_UNDER_TEST) - llm_cost_before,
-                llm_matcher_cost_usd=budget.cost_for(EvaluationRole.LLM_MATCHER) - matcher_cost_before,
+                llm_cost_usd=budget.cost_for(EvaluationRole.MODEL_UNDER_TEST)
+                - llm_cost_before,
+                llm_matcher_cost_usd=budget.cost_for(EvaluationRole.LLM_MATCHER)
+                - matcher_cost_before,
             ),
             isinstance(exc, CostLimitReached),
         )
@@ -433,8 +451,10 @@ def _execute_single_run(
             incomplete_reason=None,
             score=score,
             findings=findings,
-            llm_cost_usd=budget.cost_for(EvaluationRole.MODEL_UNDER_TEST) - llm_cost_before,
-            llm_matcher_cost_usd=budget.cost_for(EvaluationRole.LLM_MATCHER) - matcher_cost_before,
+            llm_cost_usd=budget.cost_for(EvaluationRole.MODEL_UNDER_TEST)
+            - llm_cost_before,
+            llm_matcher_cost_usd=budget.cost_for(EvaluationRole.LLM_MATCHER)
+            - matcher_cost_before,
         ),
         False,
     )
@@ -508,11 +528,13 @@ def run_evaluation(
     run_results: list[EvaluationRun] = []
 
     try:
-        programmatic_decisions_by_url, reused_urls, built_urls = resolve_programmatic_matches(
-            snapshots_dir=snapshots_dir,
-            page_html_by_url=page_html_by_url,
-            audits_by_url=audits_by_url,
-            matcher=matcher,
+        programmatic_decisions_by_url, reused_urls, built_urls = (
+            resolve_programmatic_matches(
+                snapshots_dir=snapshots_dir,
+                page_html_by_url=page_html_by_url,
+                audits_by_url=audits_by_url,
+                matcher=matcher,
+            )
         )
     except (CostLimitReached, MatcherFailure) as exc:
         run_results.append(

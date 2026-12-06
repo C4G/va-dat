@@ -1,0 +1,301 @@
+{% macro badge(label, kind) -%}
+<span class="badge badge-{{ kind }}">{{ label }}</span>
+{%- endmacro %}
+
+{% macro render_match_items(matches) -%}
+{% if not matches %}
+<p class="muted">No match recorded.</p>
+{% else %}
+{% for match in matches %}
+<div class="match-entry">
+  <div class="match-header">
+    <span class="match-url">{{ match.page_url }}</span>
+    <span class="match-ids">
+      {% if match.finding_ids %}
+        {% for fid in match.finding_ids %}<code>{{ fid }}</code>{% if not loop.last %} {% endif %}{% endfor %}
+      {% else %}
+        <span class="muted">No match</span>
+      {% endif %}
+    </span>
+  </div>
+  {% if match.match_reason %}
+  <div class="match-reason"><strong>Reason:</strong> {{ match.match_reason }}</div>
+  {% endif %}
+  {% if match.review_notes %}
+  <div class="match-notes"><strong>Notes:</strong> {{ match.review_notes }}</div>
+  {% endif %}
+</div>
+{% endfor %}
+{% endif %}
+{%- endmacro %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Model Evaluation Report — {{ report.model }}</title>
+  <style>{{ styles | safe }}</style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to report content</a>
+  <header class="report-header">
+    <div class="header-top">
+      <div>
+        <h1>Automated Model Evaluation: {{ report.model }}</h1>
+        <div class="meta">
+          Generated: {{ report.generated_at }} |
+          Matcher: <code>{{ report.matcher_model }}</code> |
+          Audit: {{ report.human_audit_filename }} |
+          Pages: {{ page_count }} |
+          Runs: {{ completed_runs_count }}/{{ report.requested_runs }} |
+          Pricing: {{ report.pricing_version }} |
+          Cost Guardrail: {{ max_cost_usd }}
+        </div>
+      </div>
+      <button type="button" id="print-report" class="btn no-print">Print report</button>
+    </div>
+    {% if completed_runs_count < report.requested_runs %}
+    <p class="notice" role="note">
+      <strong>{{ completed_runs_count }} of {{ report.requested_runs }} runs completed.</strong>
+      Summary rates and catch frequencies cover completed runs only.
+    </p>
+    {% endif %}
+    <nav class="section-nav no-print" aria-label="Report sections">
+      <a href="#price-performance">Price-to-Performance</a>
+      <a href="#rates">Detection Rates</a>
+      <a href="#cost">Cost by Role</a>
+      <a href="#runs">Runs Summary</a>
+      <a href="#findings">Granular Findings</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section id="price-performance" class="cards" aria-label="Headline metrics">
+      <div class="card headline">
+        <div class="card-label">LLM Catch Rate</div>
+        <div class="card-value">{{ cards.llm_rate }}</div>
+        <div class="card-sub">{{ cards.llm_sub }}</div>
+      </div>
+      <div class="card headline">
+        <div class="card-label">LLM Cost / Run</div>
+        <div class="card-value">{{ cards.llm_cost_per_run }}</div>
+        <div class="card-sub">Series total: {{ total_cost_usd }} / {{ max_cost_usd }} limit</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Programmatic Rate</div>
+        <div class="card-value">{{ cards.prog_rate }}</div>
+        <div class="card-sub">{{ cards.prog_sub }}</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Overall Rate</div>
+        <div class="card-value">{{ cards.overall_rate }}</div>
+        <div class="card-sub">{{ cards.overall_sub }}</div>
+      </div>
+    </section>
+
+    <section id="rates" aria-labelledby="rates-heading">
+      <h2 id="rates-heading">Detection Rates</h2>
+      <div class="table-scroll">
+        <table id="rates-table">
+          {% if multi_run %}
+          <thead>
+            <tr>
+              <th scope="col">Metric</th>
+              <th scope="col" class="num">Mean</th>
+              <th scope="col" class="num">Min</th>
+              <th scope="col" class="num">Max</th>
+              <th scope="col" class="num">Std Dev</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in rate_rows %}
+            <tr>
+              <th scope="row">{{ row.label }}</th>
+              <td class="num">{{ row.mean }}</td>
+              <td class="num">{{ row.min }}</td>
+              <td class="num">{{ row.max }}</td>
+              <td class="num">{{ row.stdev }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+          {% else %}
+          <thead>
+            <tr>
+              <th scope="col">Metric</th>
+              <th scope="col" class="num">Rate</th>
+              <th scope="col" class="num">Matched / Eligible</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in rate_rows %}
+            <tr>
+              <th scope="row">{{ row.label }}</th>
+              <td class="num">{{ row.rate }}</td>
+              <td class="num">{{ row.fraction }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+          {% endif %}
+        </table>
+      </div>
+    </section>
+
+    <section id="cost" aria-labelledby="cost-heading">
+      <h2 id="cost-heading">Cost Breakdown by Role</h2>
+      <div class="table-scroll">
+        <table id="cost-table">
+          <thead>
+            <tr>
+              <th scope="col">Role</th>
+              <th scope="col">Model</th>
+              <th scope="col" class="num">Requests</th>
+              <th scope="col" class="num">Input Tokens</th>
+              <th scope="col" class="num">Output Tokens</th>
+              <th scope="col" class="num">Estimated Cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for rc in role_rows %}
+            <tr>
+              <th scope="row">{{ rc.label }}</th>
+              <td><code>{{ rc.model }}</code></td>
+              <td class="num">{{ rc.requests }}</td>
+              <td class="num">{{ rc.input_tokens }}</td>
+              <td class="num">{{ rc.output_tokens }}</td>
+              <td class="num">{{ rc.estimated_cost }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+          <tfoot>
+            <tr>
+              <th scope="row" colspan="2">Total (Series)</th>
+              <td class="num">{{ totals.requests }}</td>
+              <td class="num">{{ totals.input_tokens }}</td>
+              <td class="num">{{ totals.output_tokens }}</td>
+              <td class="num">{{ total_cost_usd }}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+
+    <section id="runs" aria-labelledby="runs-heading">
+      <h2 id="runs-heading">Runs Summary</h2>
+      <div class="table-scroll">
+        <table id="runs-table">
+          <thead>
+            <tr>
+              <th scope="col">Run</th>
+              <th scope="col">Status</th>
+              <th scope="col" class="num">Programmatic</th>
+              <th scope="col" class="num">LLM</th>
+              <th scope="col" class="num">Overall</th>
+              <th scope="col" class="num">LLM Cost</th>
+              <th scope="col">Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for run in run_rows %}
+            <tr>
+              <th scope="row" class="nowrap">Run {{ run.run_number }}</th>
+              <td>{{ badge(run.status_label, run.status_kind) }}</td>
+              <td class="num">{{ run.programmatic_rate }}</td>
+              <td class="num">{{ run.llm_rate }}</td>
+              <td class="num">{{ run.overall_rate }}</td>
+              <td class="num">{{ run.llm_cost }}</td>
+              <td>{{ run.notes }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="findings" aria-labelledby="findings-heading">
+      <div class="section-header-row">
+        <h2 id="findings-heading">Granular Findings ({{ finding_rows | length }})</h2>
+        <button type="button" id="toggle-all-findings" class="btn no-print">Expand all</button>
+      </div>
+      <p class="section-help">
+        Expand any issue row to inspect programmatic match details, per-run LLM match IDs, match reasons, and review notes — including LLM matches on programmatically covered findings.
+      </p>
+      <div class="table-scroll">
+        <table id="findings-table">
+          <thead>
+            <tr>
+              <th scope="col" class="issue-col">Issue</th>
+              <th scope="col">WCAG</th>
+              <th scope="col">Scope</th>
+              <th scope="col">Programmatic</th>
+              <th scope="col">LLM</th>
+              <th scope="col">Overall</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in finding_rows %}
+            <tr>
+              <td class="issue-col">
+                <details class="finding-disclosure">
+                  <summary class="finding-summary">
+                    <span class="issue-title">{{ row.problem }}</span>
+                    <span class="issue-meta">
+                      <code>{{ row.finding_id }}</code>{% if row.source_element %} · {{ row.source_element }}{% endif %}
+                    </span>
+                  </summary>
+                  <div class="finding-detail-panel">
+                    <div class="detail-meta">
+                      ID: <code>{{ row.finding_id }}</code>{% if row.source_element %} · Element: {{ row.source_element }}{% endif %} · Scope: {{ row.scope }} · WCAG: {{ row.wcag }}
+                    </div>
+                    {% if row.show_overlap_note %}
+                    <p class="overlap-note">
+                      Programmatically covered — LLM match shown below for visibility
+                      (excluded from headline LLM catch rate).
+                    </p>
+                    {% endif %}
+                    <div class="detail-grid">
+                      <div class="detail-section">
+                        <h4>Programmatic Match Details</h4>
+                        {% if row.programmatic_matches %}
+                          {{ render_match_items(row.programmatic_matches) }}
+                        {% else %}
+                          <p class="muted">No programmatic match.</p>
+                        {% endif %}
+                      </div>
+                      <div class="detail-section">
+                        <h4>LLM Match Details</h4>
+                        {% if row.llm_matches_by_run %}
+                          {% if multi_run %}
+                            {% for run_num, matches in row.llm_matches_by_run %}
+                            <div class="run-match-group">
+                              <div class="run-match-label">Run {{ run_num }}</div>
+                              {{ render_match_items(matches) }}
+                            </div>
+                            {% endfor %}
+                          {% else %}
+                            {% for _run_num, matches in row.llm_matches_by_run %}
+                              {{ render_match_items(matches) }}
+                            {% endfor %}
+                          {% endif %}
+                        {% else %}
+                          <p class="muted">No LLM match.</p>
+                        {% endif %}
+                      </div>
+                    </div>
+                  </div>
+                </details>
+              </td>
+              <td class="nowrap">{{ row.wcag }}</td>
+              <td class="nowrap">{{ row.scope }}</td>
+              <td class="nowrap">{{ badge(row.prog_badge.label, row.prog_badge.kind) }}</td>
+              <td class="nowrap">{{ badge(row.llm_badge.label, row.llm_badge.kind) }}</td>
+              <td class="nowrap">{{ badge(row.overall_badge.label, row.overall_badge.kind) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script>{{ script | safe }}</script>
+</body>
+</html>

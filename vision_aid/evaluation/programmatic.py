@@ -12,7 +12,12 @@ from processing_scripts.programmatic.nontext_checklist_03 import audit_nontext
 from processing_scripts.programmatic.semantic_checklist_01 import audit_html_file
 from vision_aid.evaluation.matcher import Matcher
 from vision_aid.evaluation.normalization import normalize_programmatic_findings
-from vision_aid.evaluation.schemas import EvaluationRole, HumanAudit, MatchDecision, ToolFinding
+from vision_aid.evaluation.schemas import (
+    EvaluationRole,
+    HumanAudit,
+    MatchDecision,
+    ToolFinding,
+)
 
 PROGRAMMATIC_CACHE_FILENAME = "programmatic-matches.json"
 
@@ -21,7 +26,12 @@ def run_programmatic_checks(
     html_path: Path,
     *,
     page_url: str,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], tuple[ToolFinding, ...]]:
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    tuple[ToolFinding, ...],
+]:
     """Run va-dat's three programmatic checkers in memory and normalize findings."""
     html_str = str(html_path)
     sem_findings = audit_html_file(html_str)
@@ -42,7 +52,7 @@ def _load_cache(cache_path: Path) -> dict[str, Any]:
         return {"pages": {}}
     data = json.loads(cache_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("pages"), dict):
-        raise ValueError(f"Invalid programmatic match cache format: {cache_path}")
+        raise TypeError(f"Invalid programmatic match cache format: {cache_path}")
     return data
 
 
@@ -58,7 +68,7 @@ def _decisions_from_cache_entry(entry: dict[str, Any]) -> dict[str, MatchDecisio
     """Deserialize cached programmatic match decisions for one page URL."""
     raw_decisions = entry.get("decisions")
     if not isinstance(raw_decisions, dict):
-        raise ValueError("Cached programmatic page entry is missing 'decisions'")
+        raise TypeError("Cached programmatic page entry is missing 'decisions'")
     result: dict[str, MatchDecision] = {}
     for human_id, item in raw_decisions.items():
         result[human_id] = MatchDecision(
@@ -91,7 +101,9 @@ def resolve_programmatic_matches(
 
     for page_url, html_path in page_html_by_url.items():
         if page_url in pages_cache:
-            decisions_by_url[page_url] = _decisions_from_cache_entry(pages_cache[page_url])
+            decisions_by_url[page_url] = _decisions_from_cache_entry(
+                pages_cache[page_url]
+            )
             reused_urls.append(page_url)
             continue
 

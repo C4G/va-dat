@@ -55,7 +55,7 @@ def load_snapshots(snapshots_path: Path) -> dict[str, Path]:
     )
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("snapshots"), list):
-        raise ValueError("Snapshot manifest must contain a 'snapshots' list")
+        raise TypeError("Snapshot manifest must contain a 'snapshots' list")
     directory = manifest_path.parent.resolve()
     result: dict[str, Path] = {}
     for entry in data["snapshots"]:
@@ -64,7 +64,7 @@ def load_snapshots(snapshots_path: Path) -> dict[str, Path]:
             or not isinstance(entry.get("source_url"), str)
             or not isinstance(entry.get("html"), str)
         ):
-            raise ValueError(
+            raise TypeError(
                 "Each snapshot entry must contain string 'source_url' and 'html' fields"
             )
         source_url = entry["source_url"]
@@ -73,7 +73,9 @@ def load_snapshots(snapshots_path: Path) -> dict[str, Path]:
         rel_html = Path(entry["html"])
         html_path = (directory / rel_html).resolve()
         if rel_html.is_absolute() or not html_path.is_relative_to(directory):
-            raise ValueError(f"Snapshot HTML path escapes snapshot directory: {entry['html']}")
+            raise ValueError(
+                f"Snapshot HTML path escapes snapshot directory: {entry['html']}"
+            )
         if not html_path.is_file():
             raise ValueError(f"Snapshot HTML file does not exist: {html_path}")
         result[source_url] = html_path

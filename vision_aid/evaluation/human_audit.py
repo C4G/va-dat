@@ -31,9 +31,7 @@ def list_audit_urls(path: Path) -> tuple[str, ...]:
     workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
         if URL_LIST_SHEET not in workbook.sheetnames:
-            raise ValueError(
-                f"Human audit is missing required '{URL_LIST_SHEET}' tab"
-            )
+            raise ValueError(f"Human audit is missing required '{URL_LIST_SHEET}' tab")
         sheet = workbook[URL_LIST_SHEET]
         rows = sheet.iter_rows(values_only=True)
         header_row = next(rows, None)
@@ -62,9 +60,7 @@ def _source_findings(path: Path) -> tuple[HumanFinding, ...]:
     workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
         if DEFECT_SHEET not in workbook.sheetnames:
-            raise ValueError(
-                f"Human audit is missing required '{DEFECT_SHEET}' tab"
-            )
+            raise ValueError(f"Human audit is missing required '{DEFECT_SHEET}' tab")
         sheet = workbook[DEFECT_SHEET]
         rows = sheet.iter_rows(values_only=True)
         header_row = next(rows, None)

@@ -17,7 +17,11 @@ from vision_aid.evaluation.pricing import (
     format_usd,
     positive_cost,
 )
-from vision_aid.evaluation.runner import DEFAULT_MODEL, run_evaluation, select_target_urls
+from vision_aid.evaluation.runner import (
+    DEFAULT_MODEL,
+    run_evaluation,
+    select_target_urls,
+)
 from vision_aid.evaluation.snapshots import capture_snapshots, load_snapshots
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -148,7 +152,9 @@ def _print_pre_spend_summary(
     """Print the pre-spend evaluation plan summary before requesting confirmation."""
     print("Evaluation Plan:")
     print(f"  Model under test: {model} ({schedule.rate_summary(model)})")
-    print(f"  Matcher model:    {matcher_model} ({schedule.rate_summary(matcher_model)})")
+    print(
+        f"  Matcher model:    {matcher_model} ({schedule.rate_summary(matcher_model)})"
+    )
     print(f"  Runs:             {run_count}")
     print(f"  Pages:            {page_count}")
     print(f"  Pricing schedule: {schedule.version} ({schedule.price_description})")
@@ -158,18 +164,26 @@ def _print_pre_spend_summary(
 def _handle_run(args: argparse.Namespace) -> int:
     """Validate arguments, confirm spend, and execute the `run` subcommand."""
     if args.capture:
-        if args.output_dir is None:
+        output_dir: Path | None = args.output_dir
+        if output_dir is None:
             raise ValueError("--capture requires --output-dir")
-        if args.output_dir.exists():
-            raise FileExistsError(f"Output directory already exists: {args.output_dir}")
-    elif args.output_dir is not None:
-        raise ValueError("--output-dir cannot be used with --snapshots")
+        if output_dir.exists():
+            raise FileExistsError(f"Output directory already exists: {output_dir}")
+        snapshots_path_arg: Path | None = None
+    else:
+        if args.output_dir is not None:
+            raise ValueError("--output-dir cannot be used with --snapshots")
+        output_dir = None
+        snapshots_path_arg = args.snapshots
+        if snapshots_path_arg is None:
+            raise ValueError("--snapshots is required unless --capture is set")
 
     schedule = PriceSchedule.load(DEFAULT_SCHEDULE)
     if args.capture:
         available_urls = tuple(import_all_human_findings(args.human_audit).keys())
     else:
-        available_urls = tuple(load_snapshots(args.snapshots).keys())
+        assert snapshots_path_arg is not None
+        available_urls = tuple(load_snapshots(snapshots_path_arg).keys())
     selected_urls = select_target_urls(available_urls, args.urls)
 
     _print_pre_spend_summary(
@@ -190,10 +204,12 @@ def _handle_run(args: argparse.Namespace) -> int:
             return 1
 
     if args.capture:
-        capture_snapshots(args.human_audit, args.output_dir)
-        snapshots_path = args.output_dir
+        assert output_dir is not None
+        capture_snapshots(args.human_audit, output_dir)
+        snapshots_path = output_dir
     else:
-        snapshots_path = args.snapshots
+        assert snapshots_path_arg is not None
+        snapshots_path = snapshots_path_arg
 
     report, report_path = run_evaluation(
         snapshots_path=snapshots_path,
@@ -223,7 +239,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "run":
             return _handle_run(args)
         parser.error(f"Unsupported command: {args.command}")
-    except (OSError, ValueError, KeyError, requests.RequestException) as error:
+    except (
+        OSError,
+        TypeError,
+        ValueError,
+        KeyError,
+        requests.RequestException,
+    ) as error:
         parser.error(str(error))
 
 

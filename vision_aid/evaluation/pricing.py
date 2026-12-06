@@ -63,7 +63,9 @@ def api_key_for(model: str) -> str:
         env_var = "ANTHROPIC_API_KEY"
     key = os.environ.get(env_var, "").strip()
     if not key:
-        raise ValueError(f"Missing required environment variable {env_var} for model {model!r}")
+        raise ValueError(
+            f"Missing required environment variable {env_var} for model {model!r}"
+        )
     return key
 
 
@@ -75,7 +77,9 @@ def billable_usage(model: str, reported: Mapping[str, Any]) -> dict[str, int]:
         details = raw.get("prompt_tokens_details") or {}
         cached = int(details.get("cached_tokens") or usage["cached_input_tokens"] or 0)
         cache_write = int(
-            details.get("cache_write_tokens") or usage["cache_creation_input_tokens"] or 0
+            details.get("cache_write_tokens")
+            or usage["cache_creation_input_tokens"]
+            or 0
         )
         usage["cached_input_tokens"] = cached
         usage["cache_creation_input_tokens"] = cache_write
@@ -113,7 +117,9 @@ class PriceSchedule:
         try:
             return self.data["models"][model]
         except KeyError as error:
-            raise ValueError(f"No versioned pricing exists for model {model!r}.") from error
+            raise ValueError(
+                f"No versioned pricing exists for model {model!r}."
+            ) from error
 
     def rate_summary(self, model: str) -> str:
         """Return a compact human-readable rate summary for *model*."""
@@ -128,12 +134,22 @@ class PriceSchedule:
         rates = self.model_rates(model)
         tokens = {key: Decimal(usage.get(key) or 0) for key in _RATE_KEYS}
         upper = rates.get("long_context")
-        if upper and sum(tokens.values()) - tokens["output_tokens"] > upper["above_input_tokens"]:
+        if (
+            upper
+            and sum(tokens.values()) - tokens["output_tokens"]
+            > upper["above_input_tokens"]
+        ):
             rates = upper
-        return sum(
-            (tokens[key] * Decimal(rates[rate]) for key, rate in _RATE_KEYS.items()),
-            Decimal(0),
-        ) / MILLION
+        return (
+            sum(
+                (
+                    tokens[key] * Decimal(rates[rate])
+                    for key, rate in _RATE_KEYS.items()
+                ),
+                Decimal(0),
+            )
+            / MILLION
+        )
 
 
 class BudgetTracker:
@@ -171,13 +187,17 @@ class BudgetTracker:
                 f"(spent ${format_usd(self.total_cost)})"
             )
 
-    def record(self, role: str, model: str, reported_usage: Mapping[str, Any] | None) -> Decimal:
+    def record(
+        self, role: str, model: str, reported_usage: Mapping[str, Any] | None
+    ) -> Decimal:
         """Record one request's usage and cost under *role*."""
         reported = reported_usage or {}
         billable = billable_usage(model, reported)
         cost = self.schedule.estimate(model, billable)
         self._cost_by_role[role] = self._cost_by_role.get(role, Decimal(0)) + cost
-        role_usage = self._usage_by_role.setdefault(role, {key: 0 for key in USAGE_KEYS})
+        role_usage = self._usage_by_role.setdefault(
+            role, {key: 0 for key in USAGE_KEYS}
+        )
         for key in USAGE_KEYS:
             role_usage[key] += billable[key]
         self._requests_by_role[role] = self._requests_by_role.get(role, 0) + 1
@@ -194,17 +214,20 @@ class BudgetTracker:
     ) -> dict[str, Any]:
         """Enforce budget, invoke *client.call*, and record usage under *role*."""
         self.check_before_request(role)
+        result: dict[str, Any]
         try:
             if json_schema is None:
                 result = client.call(prompt)
             else:
                 result = client.call(prompt, json_schema=json_schema)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             result = {
                 "success": False,
                 "response": None,
                 "usage": {},
                 "error": str(exc),
             }
-        self.record(role, model, result.get("usage"))
+        raw_usage = result.get("usage")
+        usage = raw_usage if isinstance(raw_usage, Mapping) else None
+        self.record(role, model, usage)
         return result

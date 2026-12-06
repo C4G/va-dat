@@ -96,7 +96,9 @@ def _issue_list(item: dict[str, Any], key: str) -> list[Any]:
 
 def _item_list(parsed: Any) -> list[dict[str, Any]]:
     """Return an array response's items, rejecting a shape no rule can read."""
-    if not isinstance(parsed, list) or not all(isinstance(item, dict) for item in parsed):
+    if not isinstance(parsed, list) or not all(
+        isinstance(item, dict) for item in parsed
+    ):
         raise ValueError("Expected a JSON array response.")
     for item in parsed:
         _issue_list(item, "issues")
@@ -191,7 +193,7 @@ def normalize_prompt_response(
             sources = _screen_only_findings(prompt_name, parsed)
         else:
             sources = _tool_findings(normalizer, parsed, spec)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         return NormalizationResult(
             prompt=prompt_name,
             parse_status="malformed",
@@ -203,7 +205,9 @@ def normalize_prompt_response(
     for position, source, problem, element, location in sources:
         findings.append(
             ToolFinding(
-                finding_id=_finding_id("llm", run_id, prompt_name, position, payload=source),
+                finding_id=_finding_id(
+                    "llm", run_id, prompt_name, position, payload=source
+                ),
                 source="llm",
                 run_id=run_id,
                 model=model,
@@ -252,7 +256,9 @@ def normalize_programmatic_findings(
         rule = str(item.get("rule_id") or item.get("rule") or "programmatic")
         normalized.append(
             ToolFinding(
-                finding_id=_finding_id("programmatic", run_id, "programmatic", index, payload=item),
+                finding_id=_finding_id(
+                    "programmatic", run_id, "programmatic", index, payload=item
+                ),
                 source="programmatic",
                 run_id=run_id,
                 model=None,

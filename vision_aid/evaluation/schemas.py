@@ -166,12 +166,18 @@ class FindingSeriesSummary:
     @property
     def llm_catch_rate(self) -> float:
         """Fraction of completed runs where the LLM caught this finding."""
-        return (self.llm_catch_count / self.completed_runs) if self.completed_runs else 0.0
+        return (
+            (self.llm_catch_count / self.completed_runs) if self.completed_runs else 0.0
+        )
 
     @property
     def overall_catch_rate(self) -> float:
         """Fraction of completed runs where either source caught this finding."""
-        return (self.overall_catch_count / self.completed_runs) if self.completed_runs else 0.0
+        return (
+            (self.overall_catch_count / self.completed_runs)
+            if self.completed_runs
+            else 0.0
+        )
 
 
 @dataclass(frozen=True)
