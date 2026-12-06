@@ -201,16 +201,9 @@ def normalize_prompt_response(
         )
     findings = []
     for position, source, problem, element, location in sources:
-        source_json = json.dumps(
-            source,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        identity = f"{run_id}\0{prompt_name}\0{position}\0{source_json}".encode()
         findings.append(
             ToolFinding(
-                finding_id="llm-" + hashlib.sha256(identity).hexdigest()[:20],
+                finding_id=_finding_id("llm", run_id, prompt_name, position, payload=source),
                 source="llm",
                 run_id=run_id,
                 model=model,
@@ -235,6 +228,18 @@ def normalize_prompt_response(
     )
 
 
+def _finding_id(prefix: str, *parts: Any, payload: Any) -> str:
+    """Build a stable hashed finding identifier from canonical JSON and scope parts."""
+    canonical = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    identity = "\0".join([*(str(part) for part in parts), canonical]).encode()
+    return f"{prefix}-" + hashlib.sha256(identity).hexdigest()[:20]
+
+
 def normalize_programmatic_findings(
     raw_findings: Sequence[dict[str, Any]],
     *,
@@ -244,17 +249,10 @@ def normalize_programmatic_findings(
     """Turn raw programmatic checker output into ToolFindings."""
     normalized = []
     for index, item in enumerate(raw_findings):
-        item_json = json.dumps(
-            item,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        identity = f"{run_id}\0programmatic\0{index}\0{item_json}".encode()
         rule = str(item.get("rule_id") or item.get("rule") or "programmatic")
         normalized.append(
             ToolFinding(
-                finding_id="programmatic-" + hashlib.sha256(identity).hexdigest()[:20],
+                finding_id=_finding_id("programmatic", run_id, "programmatic", index, payload=item),
                 source="programmatic",
                 run_id=run_id,
                 model=None,

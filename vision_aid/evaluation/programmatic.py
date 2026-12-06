@@ -12,7 +12,7 @@ from processing_scripts.programmatic.nontext_checklist_03 import audit_nontext
 from processing_scripts.programmatic.semantic_checklist_01 import audit_html_file
 from vision_aid.evaluation.matcher import Matcher
 from vision_aid.evaluation.normalization import normalize_programmatic_findings
-from vision_aid.evaluation.schemas import HumanAudit, MatchDecision, ToolFinding
+from vision_aid.evaluation.schemas import EvaluationRole, HumanAudit, MatchDecision, ToolFinding
 
 PROGRAMMATIC_CACHE_FILENAME = "programmatic-matches.json"
 
@@ -37,6 +37,7 @@ def run_programmatic_checks(
 
 
 def _load_cache(cache_path: Path) -> dict[str, Any]:
+    """Load the per-URL programmatic match cache or return an empty cache object."""
     if not cache_path.is_file():
         return {"pages": {}}
     data = json.loads(cache_path.read_text(encoding="utf-8"))
@@ -46,6 +47,7 @@ def _load_cache(cache_path: Path) -> dict[str, Any]:
 
 
 def _save_cache(cache_path: Path, data: dict[str, Any]) -> None:
+    """Persist the programmatic match cache JSON to disk."""
     cache_path.write_text(
         json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
         encoding="utf-8",
@@ -53,6 +55,7 @@ def _save_cache(cache_path: Path, data: dict[str, Any]) -> None:
 
 
 def _decisions_from_cache_entry(entry: dict[str, Any]) -> dict[str, MatchDecision]:
+    """Deserialize cached programmatic match decisions for one page URL."""
     raw_decisions = entry.get("decisions")
     if not isinstance(raw_decisions, dict):
         raise ValueError("Cached programmatic page entry is missing 'decisions'")
@@ -95,7 +98,7 @@ def resolve_programmatic_matches(
         _, _, _, normalized = run_programmatic_checks(html_path, page_url=page_url)
         human_findings = audits_by_url[page_url].human_findings
         decisions = matcher.match_page(
-            role="programmatic_matcher",
+            role=EvaluationRole.PROGRAMMATIC_MATCHER,
             source="programmatic",
             page_url=page_url,
             human_findings=human_findings,

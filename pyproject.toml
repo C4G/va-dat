@@ -32,7 +32,7 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.setuptools.packages.find]
-include = ["vision_aid*"]
+include = ["vision_aid*", "processing_scripts*", "entry_points*"]
 
 [tool.setuptools.package-data]
 "vision_aid.evaluation" = ["pricing.json", "prompts/*.txt"]

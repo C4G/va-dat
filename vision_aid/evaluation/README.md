@@ -1,6 +1,6 @@
 # Automated Model Evaluation
 
-`visionaid-evaluate` benchmarks LLM models for va-dat accessibility auditing against a human audit workbook on frozen HTML snapshots, outputting a single self-contained HTML report focused on **price-to-performance**.
+`visionaid-evaluate` benchmarks LLM models for va-dat accessibility auditing against a human audit on frozen HTML snapshots, outputting a single self-contained HTML report focused on **price-to-performance**.
 
 ## Prerequisites
 
@@ -8,14 +8,13 @@
 2. Configure provider API keys in `.env` (or your environment) for both the model under test and the matcher model:
    - `ANTHROPIC_API_KEY` for Anthropic models (`claude-*`)
    - `OPENAI_API_KEY` for OpenAI models (`gpt-*`)
-   - `GEMINI_API_KEY` for Gemini models (`gemini-*`)
-3. Place the human audit Excel workbook at the repository root (`Pristine Accessibility Defect Report.xlsx`), or pass a custom path via `--human-audit`. The workbook must include a `URL list` tab (with a `URL` column) and a `Defect report` tab.
+3. Place the human audit Excel file at the repository root (`Pristine Accessibility Defect Report.xlsx`), or pass a custom path via `--human-audit`. The file must include a `URL list` tab (with a `URL` column) and a `Defect report` tab.
 
 ## Two-Command Workflow
 
 ### 1. Capture frozen HTML snapshots
 
-Download every URL listed in the workbook's `URL list` tab into a fresh snapshot folder (`snapshots.json` + `page-NNN.html` files) so every model is evaluated against identical HTML:
+Download every URL listed in the human audit's `URL list` tab into a fresh snapshot folder (`snapshots.json` + `page-NNN.html` files) so every model is evaluated against identical HTML:
 
 ```bash
 uv run visionaid-evaluate capture \
@@ -68,7 +67,7 @@ uv run visionaid-evaluate run \
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--output-dir` | (required) | Fresh directory where `page-NNN.html` files and `snapshots.json` are written |
-| `--human-audit` | `Pristine Accessibility Defect Report.xlsx` | Path to the human audit Excel workbook |
+| `--human-audit` | `Pristine Accessibility Defect Report.xlsx` | Path to the human audit Excel file |
 
 ### `visionaid-evaluate run`
 
@@ -77,7 +76,7 @@ uv run visionaid-evaluate run \
 | `--snapshots` | — | Path to a snapshots directory or `snapshots.json` manifest (mutually exclusive with `--capture`) |
 | `--capture` | off | Capture fresh HTML snapshots before running evaluation (requires `--output-dir`) |
 | `--output-dir` | — | Fresh snapshot directory (required with `--capture`; disallowed with `--snapshots`) |
-| `--human-audit` | `Pristine Accessibility Defect Report.xlsx` | Path to the human audit Excel workbook |
+| `--human-audit` | `Pristine Accessibility Defect Report.xlsx` | Path to the human audit Excel file |
 | `--model` | `claude-haiku-5-5` | Model under test (from shared presets in `processing_scripts/llm_client/presets.py`) |
 | `--matcher-model` | `gpt-6-luna` | Unified matcher model used for both programmatic and LLM matching |
 | `-n`, `--runs` | `1` | Number of evaluation runs (`>= 1`) |
@@ -110,7 +109,7 @@ All human findings on each evaluated page are passed to the unified LLM matcher 
 - **Programmatic rate:** `programmatic catches / total human findings` (constant across runs on fixed snapshots).
 - **LLM rate (headline performance metric):** `LLM catches on non-programmatic findings / non-programmatic human findings`. Any human finding not matched programmatically is expected to be caught by the LLM; programmatically caught findings are excluded from the headline LLM rate so the model under test is not penalized for checks its prompts are not asked to perform.
 - **Overall rate:** `findings caught by either source (programmatic or LLM) / total human findings`.
-- **`Global` findings:** Findings scoped as `Global` in the audit workbook are evaluated on every evaluated page, counted **once per run**, and marked caught by a source if that source catches the finding on **any** evaluated page.
+- **`Global` findings:** Findings scoped as `Global` in the human audit are evaluated on every evaluated page, counted **once per run**, and marked caught by a source if that source catches the finding on **any** evaluated page.
 - **Multi-run series (`-n > 1`):** Reports mean, min, max, and sample standard deviation for LLM and Overall rates over completed runs, plus per-finding catch frequency (`k/N`).
 
 > **Note on pipeline parity:** The evaluator runs va-dat's extractors, Pass 1 filters, prompt templates, and normalizers in memory, but skips va-dat's false-positive filter and LLM deduplication. As a result, evaluated LLM findings differ from the main tool's post-processed CSV output.

@@ -10,12 +10,16 @@ from typing import Any, Literal
 from processing_scripts.llm_client.presets import MODEL_PRESETS
 from processing_scripts.llm_client.request import LLMRequestClient
 from vision_aid.evaluation.pricing import BudgetTracker
-from vision_aid.evaluation.schemas import HumanFinding, MatchDecision, ToolFinding
+from vision_aid.evaluation.schemas import (
+    EvaluationRole,
+    HumanFinding,
+    MatchDecision,
+    ToolFinding,
+)
 
 DEFAULT_MATCHER_MODEL = "gpt-6-luna"
 PROMPT_PATH = Path(__file__).parent / "prompts" / "matcher.txt"
 
-_CANDIDATE_FIELDS = ("finding_id", "prompt", "problem", "element", "location", "wcag_evidence")
 _RAW_EXTRA_FIELDS = ("location_hint", "recommended_fix")
 
 MATCHER_DECISION_SCHEMA: dict[str, Any] = {
@@ -46,6 +50,7 @@ class MatcherFailure(Exception):
 
 
 def _serialize_human_finding(finding: HumanFinding) -> dict[str, Any]:
+    """Serialize one human finding into the matcher payload shape."""
     return {
         "human_finding_id": finding.human_finding_id,
         "page_scope": finding.page_scope,
@@ -57,6 +62,7 @@ def _serialize_human_finding(finding: HumanFinding) -> dict[str, Any]:
 
 
 def _serialize_candidate_finding(finding: ToolFinding) -> dict[str, Any]:
+    """Serialize one candidate finding into the matcher payload shape."""
     data: dict[str, Any] = {
         "finding_id": finding.finding_id,
         "prompt": finding.prompt,
@@ -158,7 +164,7 @@ class Matcher:
     def match_page(
         self,
         *,
-        role: Literal["programmatic_matcher", "llm_matcher"],
+        role: EvaluationRole,
         source: Literal["programmatic", "llm"],
         page_url: str,
         human_findings: Sequence[HumanFinding],
@@ -205,17 +211,13 @@ class Matcher:
                     "Answer again, correcting that problem."
                 )
             )
-            self.budget.check_before_request(role)
-            try:
-                result = self._client.call(prompt, json_schema=MATCHER_DECISION_SCHEMA)
-            except Exception as exc:
-                result = {
-                    "success": False,
-                    "response": None,
-                    "usage": {},
-                    "error": str(exc),
-                }
-            self.budget.record(role, self.model, result.get("usage"))
+            result = self.budget.call_client(
+                role=role,
+                model=self.model,
+                client=self._client,
+                prompt=prompt,
+                json_schema=MATCHER_DECISION_SCHEMA,
+            )
             try:
                 if not result.get("success"):
                     raise ValueError(f"request failed: {result.get('error')}")

@@ -42,6 +42,7 @@ from vision_aid.evaluation.programmatic import (
 from vision_aid.evaluation.report import write_report
 from vision_aid.evaluation.schemas import (
     EvaluationReport,
+    EvaluationRole,
     EvaluationRun,
     FindingEvaluation,
     FindingPageMatch,
@@ -60,9 +61,9 @@ from vision_aid.evaluation.snapshots import load_snapshots
 DEFAULT_MODEL = "claude-haiku-5-5"
 
 _ROLE_LABELS = (
-    ("programmatic_matcher", "Programmatic Matcher"),
-    ("model_under_test", "Model Under Test"),
-    ("llm_matcher", "LLM Matcher"),
+    (EvaluationRole.PROGRAMMATIC_MATCHER, "Programmatic Matcher"),
+    (EvaluationRole.MODEL_UNDER_TEST, "Model Under Test"),
+    (EvaluationRole.LLM_MATCHER, "LLM Matcher"),
 )
 
 
@@ -118,6 +119,25 @@ def prepare_page_inputs(page_url: str, html_path: Path) -> PreparedPage:
     )
 
 
+def _append_page_match(
+    matches_by_id: dict[str, list[FindingPageMatch]],
+    *,
+    human_finding_id: str,
+    page_url: str,
+    decision: MatchDecision | None,
+) -> None:
+    """Record a matched or annotated decision for one human finding on one page."""
+    if decision is not None and (decision.matched or decision.review_notes):
+        matches_by_id.setdefault(human_finding_id, []).append(
+            FindingPageMatch(
+                page_url=page_url,
+                finding_ids=decision.finding_ids,
+                match_reason=decision.match_reason,
+                review_notes=decision.review_notes,
+            )
+        )
+
+
 def score_run(
     *,
     page_urls: Sequence[str],
@@ -140,26 +160,18 @@ def score_run(
         for hf in audits_by_url[url].human_findings:
             hid = hf.human_finding_id
             unique_findings.setdefault(hid, hf)
-            prog_dec = prog_decisions.get(hid)
-            if prog_dec is not None and (prog_dec.matched or prog_dec.review_notes):
-                prog_matches_by_id.setdefault(hid, []).append(
-                    FindingPageMatch(
-                        page_url=url,
-                        finding_ids=prog_dec.finding_ids,
-                        match_reason=prog_dec.match_reason,
-                        review_notes=prog_dec.review_notes,
-                    )
-                )
-            llm_dec = llm_decisions.get(hid)
-            if llm_dec is not None and (llm_dec.matched or llm_dec.review_notes):
-                llm_matches_by_id.setdefault(hid, []).append(
-                    FindingPageMatch(
-                        page_url=url,
-                        finding_ids=llm_dec.finding_ids,
-                        match_reason=llm_dec.match_reason,
-                        review_notes=llm_dec.review_notes,
-                    )
-                )
+            _append_page_match(
+                prog_matches_by_id,
+                human_finding_id=hid,
+                page_url=url,
+                decision=prog_decisions.get(hid),
+            )
+            _append_page_match(
+                llm_matches_by_id,
+                human_finding_id=hid,
+                page_url=url,
+                decision=llm_decisions.get(hid),
+            )
 
     evaluations: list[FindingEvaluation] = []
     programmatic_catches = 0
@@ -217,6 +229,7 @@ def score_run(
 
 
 def _compute_rate_stats(values: Sequence[float]) -> RateStats | None:
+    """Compute mean, min, max, and sample standard deviation for a non-empty rate series."""
     if not values:
         return None
     return RateStats(
@@ -296,6 +309,7 @@ def summarize_series(runs: Sequence[EvaluationRun]) -> SeriesSummary:
 
 
 def _create_evaluation_dir(output_root: Path, model: str, now: datetime) -> Path:
+    """Create a unique timestamped directory for one evaluation report."""
     output_root.mkdir(parents=True, exist_ok=True)
     slug = f"{now.strftime('%Y%m%d-%H%M%S')}-{model}"
     candidate = output_root / slug
@@ -313,10 +327,11 @@ def _build_role_costs(
     model: str,
     matcher_model: str,
 ) -> tuple[RoleCost, ...]:
+    """Assemble per-role token and USD cost summaries from the shared budget tracker."""
     models_by_role = {
-        "programmatic_matcher": matcher_model,
-        "model_under_test": model,
-        "llm_matcher": matcher_model,
+        EvaluationRole.PROGRAMMATIC_MATCHER: matcher_model,
+        EvaluationRole.MODEL_UNDER_TEST: model,
+        EvaluationRole.LLM_MATCHER: matcher_model,
     }
     costs: list[RoleCost] = []
     for role, label in _ROLE_LABELS:
@@ -348,8 +363,9 @@ def _execute_single_run(
     audits_by_url: dict[str, HumanAudit],
     programmatic_decisions_by_url: dict[str, dict[str, MatchDecision]],
 ) -> tuple[EvaluationRun, bool]:
-    llm_cost_before = budget.cost_for("model_under_test")
-    matcher_cost_before = budget.cost_for("llm_matcher")
+    """Execute one full model-under-test and LLM-matcher pass across all target pages."""
+    llm_cost_before = budget.cost_for(EvaluationRole.MODEL_UNDER_TEST)
+    matcher_cost_before = budget.cost_for(EvaluationRole.LLM_MATCHER)
     llm_decisions_by_url: dict[str, dict[str, MatchDecision]] = {}
     run_id = f"run-{run_number}"
 
@@ -357,17 +373,12 @@ def _execute_single_run(
         for page in prepared_pages:
             page_findings: list[ToolFinding] = []
             for prompt_name, prompt_text in page.prompts:
-                budget.check_before_request("model_under_test")
-                try:
-                    result = model_client.call(prompt_text)
-                except Exception as exc:
-                    result = {
-                        "success": False,
-                        "response": None,
-                        "usage": {},
-                        "error": str(exc),
-                    }
-                budget.record("model_under_test", model, result.get("usage"))
+                result = budget.call_client(
+                    role=EvaluationRole.MODEL_UNDER_TEST,
+                    model=model,
+                    client=model_client,
+                    prompt=prompt_text,
+                )
                 if not result.get("success"):
                     raise RuntimeError(
                         f"Model request failed on {page.page_url} ({prompt_name}): "
@@ -380,10 +391,15 @@ def _execute_single_run(
                     model=model,
                     page_url=page.page_url,
                 )
+                if normalized.parse_status == "malformed":
+                    raise RuntimeError(
+                        f"Unparseable model response on {page.page_url} ({prompt_name}): "
+                        f"{normalized.error or 'malformed response'}"
+                    )
                 page_findings.extend(normalized.findings)
 
             llm_decisions_by_url[page.page_url] = matcher.match_page(
-                role="llm_matcher",
+                role=EvaluationRole.LLM_MATCHER,
                 source="llm",
                 page_url=page.page_url,
                 human_findings=audits_by_url[page.page_url].human_findings,
@@ -398,8 +414,8 @@ def _execute_single_run(
                 incomplete_reason=str(exc),
                 score=None,
                 findings=(),
-                llm_cost_usd=budget.cost_for("model_under_test") - llm_cost_before,
-                llm_matcher_cost_usd=budget.cost_for("llm_matcher") - matcher_cost_before,
+                llm_cost_usd=budget.cost_for(EvaluationRole.MODEL_UNDER_TEST) - llm_cost_before,
+                llm_matcher_cost_usd=budget.cost_for(EvaluationRole.LLM_MATCHER) - matcher_cost_before,
             ),
             isinstance(exc, CostLimitReached),
         )
@@ -417,8 +433,8 @@ def _execute_single_run(
             incomplete_reason=None,
             score=score,
             findings=findings,
-            llm_cost_usd=budget.cost_for("model_under_test") - llm_cost_before,
-            llm_matcher_cost_usd=budget.cost_for("llm_matcher") - matcher_cost_before,
+            llm_cost_usd=budget.cost_for(EvaluationRole.MODEL_UNDER_TEST) - llm_cost_before,
+            llm_matcher_cost_usd=budget.cost_for(EvaluationRole.LLM_MATCHER) - matcher_cost_before,
         ),
         False,
     )
@@ -473,7 +489,7 @@ def run_evaluation(
     missing_urls = [url for url in page_html_by_url if url not in audits_by_url]
     if missing_urls:
         raise ValueError(
-            "Snapshot URLs not found in human audit workbook: " + ", ".join(missing_urls)
+            "Snapshot URLs not found in human audit: " + ", ".join(missing_urls)
         )
 
     model_api_key = api_key_for(model)

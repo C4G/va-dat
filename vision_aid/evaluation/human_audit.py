@@ -1,4 +1,4 @@
-"""Read human findings from the audit workbook and assign them to pages."""
+"""Read human findings from the human audit spreadsheet and assign them to pages."""
 
 from __future__ import annotations
 
@@ -27,12 +27,12 @@ REQUIRED_DEFECT_HEADERS = (
 
 
 def list_audit_urls(path: Path) -> tuple[str, ...]:
-    """Read target URLs in order from the workbook's URL list tab."""
+    """Read target URLs in order from the human audit's URL list tab."""
     workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
         if URL_LIST_SHEET not in workbook.sheetnames:
             raise ValueError(
-                f"Human audit workbook is missing required '{URL_LIST_SHEET}' tab"
+                f"Human audit is missing required '{URL_LIST_SHEET}' tab"
             )
         sheet = workbook[URL_LIST_SHEET]
         rows = sheet.iter_rows(values_only=True)
@@ -63,7 +63,7 @@ def _source_findings(path: Path) -> tuple[HumanFinding, ...]:
     try:
         if DEFECT_SHEET not in workbook.sheetnames:
             raise ValueError(
-                f"Human audit workbook is missing required '{DEFECT_SHEET}' tab"
+                f"Human audit is missing required '{DEFECT_SHEET}' tab"
             )
         sheet = workbook[DEFECT_SHEET]
         rows = sheet.iter_rows(values_only=True)
@@ -136,7 +136,7 @@ def import_all_human_findings(path: Path) -> dict[str, HumanAudit]:
                 assigned.add(url)
                 continue
             parsed = urlsplit(url)
-            # Known alias in the Pristine audit workbook.
+            # Known alias in the Pristine human audit.
             if parsed.path == "/Contact/":
                 url = parsed._replace(path="/contact/").geturl()
             if url in by_page:

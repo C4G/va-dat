@@ -95,6 +95,20 @@ def _write_snapshots(
     return snapshots_dir
 
 
+_OBJECT_PROMPT_MARKERS = (
+    "Evaluate the page title.",
+    "Evaluate whether the heading structure",
+    "Evaluate whether the landmark structure",
+)
+
+
+def _empty_model_response(prompt: str) -> str:
+    """Return a schema-valid empty JSON response matching the prompt's expected shape."""
+    if any(marker in prompt for marker in _OBJECT_PROMPT_MARKERS):
+        return "{}"
+    return "[]"
+
+
 def _extract_matcher_payload(prompt: str) -> dict[str, Any]:
     """Parse the JSON Data payload appended to a matcher prompt."""
     marker = "\n\nData: "
@@ -154,7 +168,7 @@ def _fake_providers(
             if on_model_call is not None:
                 text = on_model_call(prompt, record, calls)
             else:
-                text = "[]"
+                text = _empty_model_response(prompt)
         return text, input_tokens, output_tokens
 
     class FakeStream:
@@ -312,7 +326,7 @@ def test_run_end_to_end_builds_cache_scores_and_writes_only_report_html(
                     }
                 ]
             )
-        return "[]"
+        return _empty_model_response(prompt)
 
     def fake_matcher_call(payload: dict, _record: dict, _calls: list) -> str:
         decisions = []
@@ -653,7 +667,7 @@ def test_matcher_validates_and_retries_once_with_error_appended(
                     }
                 ]
             )
-        return "[]"
+        return _empty_model_response(prompt)
 
     attempt = {"count": 0}
 
@@ -871,7 +885,7 @@ def test_scoring_excludes_programmatic_findings_from_llm_rate_while_grading_all(
                     }
                 ]
             )
-        return "[]"
+        return _empty_model_response(prompt)
 
     def fake_matcher_call(payload: dict, _record: dict, _calls: list) -> str:
         candidates = payload["candidate_findings"]
@@ -1062,7 +1076,7 @@ def test_multi_run_series_computes_variance_and_catch_frequency(tmp_path, monkey
                     },
                 ]
             )
-        return "[]"
+        return _empty_model_response(prompt)
 
     def fake_matcher_call(payload: dict, _record: dict, _calls: list) -> str:
         candidates = payload["candidate_findings"]
@@ -1243,7 +1257,7 @@ def test_multi_run_continues_after_provider_and_matcher_failures(tmp_path, monke
                     }
                 ]
             )
-        return "[]"
+        return _empty_model_response(prompt)
 
     def fake_matcher_call(payload: dict, _record: dict, _calls: list) -> str:
         matcher_calls["count"] += 1
@@ -1375,7 +1389,7 @@ def test_multi_run_stops_early_when_budget_exhausted(tmp_path, monkeypatch):
                     }
                 ]
             )
-        return "[]"
+        return _empty_model_response(prompt)
 
     calls = _fake_providers(
         monkeypatch,
@@ -1814,7 +1828,7 @@ def test_single_run_report_surfaces_price_performance_and_expandable_details(
                     },
                 ]
             )
-        return "[]"
+        return _empty_model_response(prompt)
 
     def fake_matcher_call(payload: dict, _record: dict, _calls: list) -> str:
         source_kind = payload["source"]
@@ -2032,7 +2046,7 @@ def test_multi_run_report_renders_spread_role_costs_and_per_run_expandable_match
                     },
                 ]
             )
-        return "[]"
+        return _empty_model_response(prompt)
 
     def fake_matcher_call(payload: dict, _record: dict, _calls: list) -> str:
         candidates = payload["candidate_findings"]
@@ -2217,7 +2231,7 @@ def test_report_html_escapes_untrusted_text_for_xss_safety(tmp_path, monkeypatch
                     }
                 ]
             )
-        return "[]"
+        return _empty_model_response(prompt)
 
     def fake_matcher_call(payload: dict, _record: dict, _calls: list) -> str:
         candidates = payload["candidate_findings"]
@@ -2289,6 +2303,173 @@ def test_report_html_escapes_untrusted_text_for_xss_safety(tmp_path, monkeypatch
     assert 'alert("title-xss")' in findings_text
     assert 'alert("reason-xss")' in findings_text
     assert "<svg onload=alert(2)>" in findings_text
+
+
+def test_unparseable_model_response_marks_run_incomplete_and_continues_series(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Malformed model-under-test output marks that run incomplete and continues the series."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+
+    home_url = "https://example.org/"
+    workbook = _write_workbook(
+        tmp_path / "audit.xlsx",
+        urls=[home_url],
+        defect_rows=[
+            {
+                "Sr. #": "1",
+                "element name": "Hero image",
+                "Page name": "Home",
+                "Issue Title": "Missing alt text",
+                "Steps to Reproduce": f"Open {home_url}",
+                "actual result": "No alt attribute",
+                "expected result": "Descriptive alt attribute",
+                "Recommendation for Fix": "Add alt attribute",
+                "WCAG Sc": "1.1.1",
+            }
+        ],
+    )
+    snapshots_dir = _write_snapshots(tmp_path / "snapshots", {home_url: HOME_HTML})
+
+    first_prompt_seen = False
+
+    def fake_model_call(prompt: str, _record: dict, _calls: list) -> str:
+        nonlocal first_prompt_seen
+        if not first_prompt_seen:
+            first_prompt_seen = True
+            return "this is not valid json at all {{{"
+        return _empty_model_response(prompt)
+
+    def fake_matcher_call(_payload: dict, _record: dict, _calls: list) -> str:
+        return json.dumps(
+            {
+                "decisions": [
+                    {
+                        "human_finding_id": "human-row-2",
+                        "finding_ids": [],
+                        "match_reason": "",
+                        "review_notes": "",
+                    }
+                ]
+            }
+        )
+
+    _fake_providers(
+        monkeypatch,
+        on_model_call=fake_model_call,
+        on_matcher_call=fake_matcher_call,
+    )
+
+    exit_code = main(
+        [
+            "run",
+            "--snapshots",
+            str(snapshots_dir),
+            "--human-audit",
+            str(workbook),
+            "-n",
+            "2",
+            "--max-cost-usd",
+            "1.00",
+            "--yes",
+        ]
+    )
+    assert exit_code == 1
+
+    from bs4 import BeautifulSoup
+
+    eval_dirs = list((tmp_path / ".model-evaluation").iterdir())
+    html = (eval_dirs[0] / "report.html").read_text(encoding="utf-8")
+    soup = BeautifulSoup(html, "html.parser")
+    runs_table = soup.find("table", id="runs-table")
+    body_rows = runs_table.find("tbody").find_all("tr")
+    assert len(body_rows) == 2
+    assert "Incomplete" in body_rows[0].get_text(" ", strip=True)
+    assert "Unparseable model response" in body_rows[0].get_text(" ", strip=True)
+    assert "Complete" in body_rows[1].get_text(" ", strip=True)
+
+
+def test_multi_run_zero_completed_runs_renders_na_for_programmatic_stdev(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When 0 runs complete in a multi-run series, Programmatic Std Dev renders N/A."""
+    from bs4 import BeautifulSoup
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+
+    home_url = "https://example.org/"
+    workbook = _write_workbook(
+        tmp_path / "audit.xlsx",
+        urls=[home_url],
+        defect_rows=[
+            {
+                "Sr. #": "1",
+                "element name": "Hero image",
+                "Page name": "Home",
+                "Issue Title": "Missing alt text",
+                "Steps to Reproduce": f"Open {home_url}",
+                "actual result": "No alt attribute",
+                "expected result": "Descriptive alt attribute",
+                "Recommendation for Fix": "Add alt attribute",
+                "WCAG Sc": "1.1.1",
+            }
+        ],
+    )
+    snapshots_dir = _write_snapshots(tmp_path / "snapshots", {home_url: HOME_HTML})
+
+    def fake_model_call(_prompt: str, _record: dict, _calls: list) -> str:
+        return "not valid json"
+
+    def fake_matcher_call(_payload: dict, _record: dict, _calls: list) -> str:
+        return json.dumps(
+            {
+                "decisions": [
+                    {
+                        "human_finding_id": "human-row-2",
+                        "finding_ids": [],
+                        "match_reason": "",
+                        "review_notes": "",
+                    }
+                ]
+            }
+        )
+
+    _fake_providers(
+        monkeypatch,
+        on_model_call=fake_model_call,
+        on_matcher_call=fake_matcher_call,
+    )
+
+    exit_code = main(
+        [
+            "run",
+            "--snapshots",
+            str(snapshots_dir),
+            "--human-audit",
+            str(workbook),
+            "-n",
+            "2",
+            "--max-cost-usd",
+            "1.00",
+            "--yes",
+        ]
+    )
+    assert exit_code == 1
+
+    eval_dirs = list((tmp_path / ".model-evaluation").iterdir())
+    html = (eval_dirs[0] / "report.html").read_text(encoding="utf-8")
+    soup = BeautifulSoup(html, "html.parser")
+    rates_table = soup.find("table", id="rates-table")
+    prog_row = next(
+        tr for tr in rates_table.find_all("tr") if tr.find("th", string="Programmatic")
+    )
+    cells = [td.get_text(strip=True) for td in prog_row.find_all("td")]
+    assert cells == ["N/A", "N/A", "N/A", "N/A"]
+
 
 
 

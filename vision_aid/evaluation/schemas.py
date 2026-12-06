@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from decimal import Decimal
+from enum import StrEnum
 from typing import Any, Literal
+
+
+class EvaluationRole(StrEnum):
+    """Logical roles tracked for token usage and cost attribution."""
+
+    PROGRAMMATIC_MATCHER = "programmatic_matcher"
+    MODEL_UNDER_TEST = "model_under_test"
+    LLM_MATCHER = "llm_matcher"
 
 
 @dataclass(frozen=True)
 class HumanFinding:
-    """One accessibility finding imported from the human audit workbook."""
+    """One accessibility finding imported from the human audit."""
 
     human_finding_id: str
     source_sheet: str
@@ -28,10 +37,6 @@ class HumanAudit:
     human_audit_filename: str
     page_url: str
     human_findings: tuple[HumanFinding, ...]
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return the audit as a JSON-compatible dictionary."""
-        return asdict(self)
 
 
 @dataclass(frozen=True)

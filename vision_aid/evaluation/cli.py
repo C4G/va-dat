@@ -26,6 +26,7 @@ DEFAULT_EVALUATION_ROOT = Path(".model-evaluation")
 
 
 def _positive_int(value: str) -> int:
+    """Parse a CLI integer argument that must be >= 1."""
     try:
         parsed = int(value)
     except ValueError as error:
@@ -39,13 +40,13 @@ def _add_capture_subcommand(subparsers: argparse._SubParsersAction) -> None:
     """Register the `capture` subcommand."""
     capture = subparsers.add_parser(
         "capture",
-        help="download each page listed in the human audit workbook",
+        help="download each page listed in the human audit",
     )
     capture.add_argument(
         "--human-audit",
         type=Path,
         default=DEFAULT_HUMAN_AUDIT,
-        help="path to the human audit Excel workbook",
+        help="path to the human audit Excel file",
     )
     capture.add_argument(
         "--output-dir",
@@ -83,7 +84,7 @@ def _add_run_subcommand(subparsers: argparse._SubParsersAction) -> None:
         "--human-audit",
         type=Path,
         default=DEFAULT_HUMAN_AUDIT,
-        help="path to the human audit Excel workbook",
+        help="path to the human audit Excel file",
     )
     run.add_argument(
         "--model",
@@ -144,6 +145,7 @@ def _print_pre_spend_summary(
     schedule: PriceSchedule,
     max_cost_usd,
 ) -> None:
+    """Print the pre-spend evaluation plan summary before requesting confirmation."""
     print("Evaluation Plan:")
     print(f"  Model under test: {model} ({schedule.rate_summary(model)})")
     print(f"  Matcher model:    {matcher_model} ({schedule.rate_summary(matcher_model)})")
@@ -154,6 +156,7 @@ def _print_pre_spend_summary(
 
 
 def _handle_run(args: argparse.Namespace) -> int:
+    """Validate arguments, confirm spend, and execute the `run` subcommand."""
     if args.capture:
         if args.output_dir is None:
             raise ValueError("--capture requires --output-dir")

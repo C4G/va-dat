@@ -18,16 +18,19 @@ from vision_aid.evaluation.schemas import (
 
 
 def _pct(value: float | None) -> str:
+    """Format a 0..1 ratio as a percentage string, or 'N/A' when missing."""
     if value is None:
         return "N/A"
     return f"{value * 100:.1f}%"
 
 
 def _usd(value: Decimal) -> str:
+    """Format a Decimal USD amount with a leading dollar sign."""
     return f"${format_usd(value)}"
 
 
 def _format_wcag(finding: HumanFinding) -> str:
+    """Format WCAG criteria for a human finding."""
     if finding.wcag_evidence:
         return ", ".join(finding.wcag_evidence)
     raw_wcag = finding.raw_evidence.get("WCAG Sc", "").strip()
@@ -35,10 +38,12 @@ def _format_wcag(finding: HumanFinding) -> str:
 
 
 def _format_scope(finding: HumanFinding) -> str:
+    """Return a display label for a human finding's page scope."""
     return "Global" if finding.page_scope == "global" else "Page-local"
 
 
 def _render_rate_stats_sub(stats: RateStats | None, fallback: str) -> str:
+    """Render a compact min/max/SD subtitle for a multi-run rate card."""
     if stats is None or stats.sample_size < 2:
         return fallback
     sd_str = _pct(stats.stdev) if stats.stdev is not None else "N/A"
@@ -46,6 +51,7 @@ def _render_rate_stats_sub(stats: RateStats | None, fallback: str) -> str:
 
 
 def _render_match_items(matches: tuple[FindingPageMatch, ...]) -> str:
+    """Render HTML blocks for per-page match IDs, reasons, and review notes."""
     if not matches:
         return '<p class="muted">No match recorded.</p>'
     items: list[str] = []
@@ -75,6 +81,7 @@ def _render_match_items(matches: tuple[FindingPageMatch, ...]) -> str:
 
 
 def _render_finding_detail_panel(item: FindingSeriesSummary, *, multi_run: bool) -> str:
+    """Render the expandable per-finding detail panel for programmatic and LLM matches."""
     hf = item.finding
     overlap_html = ""
     if item.programmatic_caught and item.llm_catch_count > 0:
@@ -139,6 +146,7 @@ def _render_rates_table(
     *,
     multi_run: bool,
 ) -> str:
+    """Render the detection rates summary table for single-run or multi-run reports."""
     summary = report.series_summary
     if multi_run:
         rows: list[str] = []
@@ -163,13 +171,14 @@ def _render_rates_table(
             f"</tr>"
         )
         prog_val = _pct(summary.programmatic_rate)
+        prog_sd = "0.0%" if summary.programmatic_rate is not None else "N/A"
         rows.append(
             f"<tr>"
             f'<th scope="row">Programmatic</th>'
             f'<td class="num">{prog_val}</td>'
             f'<td class="num">{prog_val}</td>'
             f'<td class="num">{prog_val}</td>'
-            f'<td class="num">0.0%</td>'
+            f'<td class="num">{prog_sd}</td>'
             f"</tr>"
         )
         return (
@@ -216,10 +225,12 @@ def _render_rates_table(
 
 
 def _badge(text: str, kind: str) -> str:
+    """Render a styled status badge span."""
     return f'<span class="badge badge-{kind}">{escape(text)}</span>'
 
 
 def _frequency_badge(caught: int, total: int, *, multi_run: bool) -> str:
+    """Render a catch-frequency or Caught/Missed badge for one finding."""
     if multi_run:
         label = f"{caught}/{total}"
         if total == 0:

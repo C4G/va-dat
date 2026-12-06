@@ -12,7 +12,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from processing_scripts.llm_client.client import is_gemini_model, is_openai_model
+from processing_scripts.llm_client.client import is_openai_model
 from processing_scripts.llm_client.presets import OPENAI_REASONING_MODELS
 
 DEFAULT_SCHEDULE = Path(__file__).with_name("pricing.json")
@@ -59,8 +59,6 @@ def api_key_for(model: str) -> str:
     load_dotenv()
     if is_openai_model(model):
         env_var = "OPENAI_API_KEY"
-    elif is_gemini_model(model):
-        env_var = "GEMINI_API_KEY"
     else:
         env_var = "ANTHROPIC_API_KEY"
     key = os.environ.get(env_var, "").strip()
@@ -184,3 +182,29 @@ class BudgetTracker:
             role_usage[key] += billable[key]
         self._requests_by_role[role] = self._requests_by_role.get(role, 0) + 1
         return cost
+
+    def call_client(
+        self,
+        *,
+        role: str,
+        model: str,
+        client: Any,
+        prompt: str,
+        json_schema: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Enforce budget, invoke *client.call*, and record usage under *role*."""
+        self.check_before_request(role)
+        try:
+            if json_schema is None:
+                result = client.call(prompt)
+            else:
+                result = client.call(prompt, json_schema=json_schema)
+        except Exception as exc:
+            result = {
+                "success": False,
+                "response": None,
+                "usage": {},
+                "error": str(exc),
+            }
+        self.record(role, model, result.get("usage"))
+        return result

@@ -381,10 +381,10 @@ The pipeline skips prompts with empty payloads (e.g., no forms on the page = no 
 
 ## Model Evaluation Quick Start
 
-Benchmark LLM models against a human audit workbook on frozen HTML snapshots using `visionaid-evaluate` (requires provider API keys in `.env` for both the model under test and the default `gpt-6-luna` matcher):
+Benchmark LLM models against a human audit on frozen HTML snapshots using `visionaid-evaluate` (requires provider API keys in `.env` for both the model under test and the default `gpt-6-luna` matcher):
 
 ```bash
-# 1. Capture frozen HTML snapshots for every URL in the workbook's URL list tab
+# 1. Capture frozen HTML snapshots for every URL in the human audit's URL list tab
 uv run visionaid-evaluate capture \
   --output-dir .model-evaluation/snapshots-baseline
 
