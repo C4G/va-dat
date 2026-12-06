@@ -2,90 +2,19 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
-import re
-from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
-from typing import Any, NamedTuple
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from entry_points.generate_report import NORMALIZERS, ReportRow, safe_parse_json
 from processing_scripts.llm.registry import PROMPT_REGISTRY, PromptSpec
 from vision_aid.evaluation.schemas import ToolFinding
 
 _PROMPTS = {item.name: item for item in PROMPT_REGISTRY if not item.is_summary}
-_PROBLEM_KEYS = (
-    "problem",
-    "issue",
-    "issue_title",
-    "description",
-    "finding",
-    "reason",
-    "actual_result",
-    "summary",
-)
-_LOCATION_KEYS = (
-    "location",
-    "location_hint",
-    "selector",
-    "xpath",
-    "text",
-    "link_text",
-    "src",
-)
-_ELEMENT_KEYS = ("element", "element_name", "tag", "html", "selector")
-_WCAG_KEYS = ("wcag", "wcag_sc", "wcag_criteria", "criterion", "criteria")
 _SCREEN_ONLY_ELEMENT_KEYS = ("field_id", "src", "legend", "placeholder")
 
 
-@dataclass(frozen=True)
-class NormalizationResult:
-    """Findings plus the parse outcome for one successful raw response."""
-
-    prompt: str
-    parse_status: str
-    raw_response: str
-    findings: tuple[ToolFinding, ...]
-    error: str | None = None
-
-
-def _first_text(item: dict[str, Any], keys: Iterable[str]) -> str:
-    """Return the first non-empty field among `keys` as text."""
-    for key in keys:
-        value = item.get(key)
-        if value is None or value == "":
-            continue
-        if isinstance(value, (dict, list)):
-            return json.dumps(value, ensure_ascii=False, sort_keys=True)
-        return str(value)
-    return ""
-
-
-def _wcag(item: dict[str, Any], defaults: Sequence[str]) -> tuple[str, ...]:
-    """Extract ordered WCAG identifiers or use the prompt defaults."""
-    values: list[str] = []
-    for key in _WCAG_KEYS:
-        value = item.get(key)
-        if isinstance(value, list):
-            values.extend(str(part) for part in value)
-        elif value:
-            values.append(str(value))
-    criteria = re.findall(r"\b\d+\.\d+\.\d+\b", " ".join(values))
-    return tuple(dict.fromkeys(criteria or defaults))
-
-
-class _Source(NamedTuple):
-    """One LLM finding's text, with the response part it came from."""
-
-    position: int
-    source: Any
-    problem: str
-    element: str
-    location: str
-
-
 def _issue_list(item: dict[str, Any], key: str) -> list[Any]:
-    """Return a list field, raising TypeError if it isn't a list."""
     value = item.get(key)
     if value is None:
         return []
@@ -95,10 +24,7 @@ def _issue_list(item: dict[str, Any], key: str) -> list[Any]:
 
 
 def _item_list(parsed: Any) -> list[dict[str, Any]]:
-    """Return an array response's items, rejecting a shape no rule can read."""
-    if not isinstance(parsed, list) or not all(
-        isinstance(item, dict) for item in parsed
-    ):
+    if not isinstance(parsed, list) or not all(isinstance(i, dict) for i in parsed):
         raise ValueError("Expected a JSON array response.")
     for item in parsed:
         _issue_list(item, "issues")
@@ -107,52 +33,59 @@ def _item_list(parsed: Any) -> list[dict[str, Any]]:
 
 def _tool_findings(
     normalizer: Callable[..., list[ReportRow]], parsed: Any, spec: PromptSpec
-) -> list[_Source]:
-    """Read findings with the tool's report rule, pairing each row with its source."""
+) -> list[tuple[Any, str, str, str]]:
+    """Read findings with va-dat's report rule, pairing each row with its source."""
     wcag = ", ".join(spec.wcag_criteria)
     if spec.output_type == "object":
         if not isinstance(parsed, dict):
             raise ValueError("Expected a JSON object response.")
         issues = _issue_list(parsed, "issues") + _issue_list(parsed, "vague_headings")
         rows = normalizer(parsed, wcag=wcag)
-        sources = [{"response": parsed, "issue": issue} for issue in issues]
-        paired = list(enumerate(zip(sources, rows)))
+        paired = zip(
+            ({"response": parsed, "issue": issue} for issue in issues),
+            rows,
+            strict=False,
+        )
     else:
         paired = [
-            (index, (item, row))
-            for index, item in enumerate(_item_list(parsed))
+            (item, row)
+            for item in _item_list(parsed)
             for row in normalizer([item], wcag=wcag)
         ]
     return [
-        _Source(
-            position,
+        (
             source,
             row.actual_result or row.issue_title,
             row.element_name,
             row.steps_to_reproduce,
         )
-        for position, (source, row) in paired
+        for source, row in paired
     ]
 
 
-def _screen_only_findings(prompt_name: str, parsed: Any) -> list[_Source]:
-    """Read a check the tool's report skips: a finding needs a listed problem."""
+def _screen_only_findings(
+    prompt_name: str, parsed: Any
+) -> list[tuple[Any, str, str, str]]:
+    """Read a prompt that va-dat's CSV report skips: a finding needs a listed problem."""
     if prompt_name == "table_semantics" and isinstance(parsed, dict):
         parsed = [parsed]
-    findings = []
-    for index, item in enumerate(_item_list(parsed)):
+    findings: list[tuple[Any, str, str, str]] = []
+    for item in _item_list(parsed):
         issues = _issue_list(item, "issues")
         if prompt_name == "table_semantics":
             issues += _issue_list(item, "header_clarity_issues")
         if not issues and prompt_name != "placeholder_as_label":
             continue
         problem = "; ".join(str(issue) for issue in issues)
+        element = next(
+            (str(item[k]) for k in _SCREEN_ONLY_ELEMENT_KEYS if item.get(k)),
+            "",
+        )
         findings.append(
-            _Source(
-                index,
+            (
                 item,
                 problem or str(item.get("reason") or "") or prompt_name,
-                _first_text(item, _SCREEN_ONLY_ELEMENT_KEYS),
+                element,
                 str(item.get("location_hint") or ""),
             )
         )
@@ -160,118 +93,56 @@ def _screen_only_findings(prompt_name: str, parsed: Any) -> list[_Source]:
 
 
 def normalize_prompt_response(
-    prompt_name: str,
-    raw_response: str,
-    *,
-    run_id: str,
-    model: str,
-    page_url: str,
-) -> NormalizationResult:
-    """Read one LLM response with va-dat's report rules, skipping filters/dedup."""
+    prompt_name: str, raw_response: str
+) -> tuple[ToolFinding, ...]:
+    """Normalize one LLM response into ToolFindings, raising ValueError if malformed."""
     spec = _PROMPTS.get(prompt_name)
     if spec is None:
-        return NormalizationResult(
-            prompt=prompt_name,
-            parse_status="unknown_prompt",
-            raw_response=raw_response,
-            findings=(),
-            error=f"No fixed evaluation normalizer exists for {prompt_name!r}.",
-        )
+        raise ValueError(f"No evaluation normalizer exists for {prompt_name!r}.")
     try:
         parsed = safe_parse_json(raw_response)
     except (json.JSONDecodeError, ValueError) as error:
-        return NormalizationResult(
-            prompt=prompt_name,
-            parse_status="malformed",
-            raw_response=raw_response,
-            findings=(),
-            error=str(error),
-        )
+        raise ValueError(str(error)) from error
+
     normalizer = NORMALIZERS.get(prompt_name)
     try:
-        if normalizer is None:
-            sources = _screen_only_findings(prompt_name, parsed)
-        else:
-            sources = _tool_findings(normalizer, parsed, spec)
-    except Exception as error:  # noqa: BLE001
-        return NormalizationResult(
+        sources = (
+            _screen_only_findings(prompt_name, parsed)
+            if normalizer is None
+            else _tool_findings(normalizer, parsed, spec)
+        )
+    except Exception as error:
+        raise ValueError(str(error) or type(error).__name__) from error
+
+    wcag = tuple(spec.wcag_criteria)
+    return tuple(
+        ToolFinding(
+            finding_id=f"llm-{prompt_name}-{index}",
             prompt=prompt_name,
-            parse_status="malformed",
-            raw_response=raw_response,
-            findings=(),
-            error=str(error) or type(error).__name__,
+            problem=problem,
+            element=element,
+            location=location,
+            wcag_evidence=wcag,
+            raw_source=source,
         )
-    findings = []
-    for position, source, problem, element, location in sources:
-        findings.append(
-            ToolFinding(
-                finding_id=_finding_id(
-                    "llm", run_id, prompt_name, position, payload=source
-                ),
-                source="llm",
-                run_id=run_id,
-                model=model,
-                prompt=prompt_name,
-                checklist=spec.checklist,
-                page_url=page_url,
-                problem_family=prompt_name,
-                problem=problem,
-                element=element,
-                location=location,
-                wcag_evidence=tuple(spec.wcag_criteria),
-                raw_source=source,
-                parse_status="parsed",
-                screen_only=normalizer is None,
-            )
-        )
-    return NormalizationResult(
-        prompt=prompt_name,
-        parse_status="parsed" if findings else "empty",
-        raw_response=raw_response,
-        findings=tuple(findings),
+        for index, (source, problem, element, location) in enumerate(sources, start=1)
     )
-
-
-def _finding_id(prefix: str, *parts: Any, payload: Any) -> str:
-    """Build a stable hashed finding identifier from canonical JSON and scope parts."""
-    canonical = json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    identity = "\0".join([*(str(part) for part in parts), canonical]).encode()
-    return f"{prefix}-" + hashlib.sha256(identity).hexdigest()[:20]
 
 
 def normalize_programmatic_findings(
     raw_findings: Sequence[dict[str, Any]],
-    *,
-    run_id: str,
-    page_url: str,
 ) -> tuple[ToolFinding, ...]:
     """Turn raw programmatic checker output into ToolFindings."""
-    normalized = []
-    for index, item in enumerate(raw_findings):
-        rule = str(item.get("rule_id") or item.get("rule") or "programmatic")
-        normalized.append(
-            ToolFinding(
-                finding_id=_finding_id(
-                    "programmatic", run_id, "programmatic", index, payload=item
-                ),
-                source="programmatic",
-                run_id=run_id,
-                model=None,
-                prompt=rule,
-                checklist=str(item.get("checklist") or "programmatic"),
-                page_url=page_url,
-                problem_family=rule,
-                problem=_first_text(item, _PROBLEM_KEYS + ("message",)) or rule,
-                element=_first_text(item, _ELEMENT_KEYS),
-                location=_first_text(item, _LOCATION_KEYS),
-                wcag_evidence=_wcag(item, ()),
-                raw_source=item,
-                parse_status="parsed",
-            )
+    return tuple(
+        ToolFinding(
+            finding_id=f"programmatic-{rule}-{index}",
+            prompt=rule,
+            problem=str(item.get("description") or item.get("rule_name") or rule),
+            element=str(item.get("element") or ""),
+            location=str(item.get("location") or ""),
+            wcag_evidence=(),
+            raw_source=item,
         )
-    return tuple(normalized)
+        for index, item in enumerate(raw_findings, start=1)
+        for rule in (str(item.get("rule_id") or "programmatic"),)
+    )

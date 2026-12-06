@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -13,16 +13,10 @@ from typing import Any
 from dotenv import load_dotenv
 
 from processing_scripts.llm_client.client import is_openai_model
-from processing_scripts.llm_client.presets import OPENAI_REASONING_MODELS
+from vision_aid.evaluation.schemas import RoleCost
 
 DEFAULT_SCHEDULE = Path(__file__).with_name("pricing.json")
 MILLION = Decimal(1_000_000)
-USAGE_KEYS = (
-    "input_tokens",
-    "cached_input_tokens",
-    "cache_creation_input_tokens",
-    "output_tokens",
-)
 _RATE_KEYS = {
     "input_tokens": "input_per_million_usd",
     "cached_input_tokens": "cached_input_per_million_usd",
@@ -38,9 +32,7 @@ class CostLimitReached(Exception):
 def format_usd(value: Decimal | str) -> str:
     """Format a dollar amount as plain decimal text without trailing zeros."""
     normalized = Decimal(value).normalize()
-    if normalized == 0:
-        return "0"
-    return format(normalized, "f")
+    return "0" if normalized == 0 else format(normalized, "f")
 
 
 def positive_cost(value: str) -> Decimal:
@@ -57,10 +49,7 @@ def positive_cost(value: str) -> Decimal:
 def api_key_for(model: str) -> str:
     """Resolve the provider API key for *model* from the environment or .env."""
     load_dotenv()
-    if is_openai_model(model):
-        env_var = "OPENAI_API_KEY"
-    else:
-        env_var = "ANTHROPIC_API_KEY"
+    env_var = "OPENAI_API_KEY" if is_openai_model(model) else "ANTHROPIC_API_KEY"
     key = os.environ.get(env_var, "").strip()
     if not key:
         raise ValueError(
@@ -71,19 +60,14 @@ def api_key_for(model: str) -> str:
 
 def billable_usage(model: str, reported: Mapping[str, Any]) -> dict[str, int]:
     """Split usage into separately priced categories; OpenAI counts cached tokens inside input."""
-    usage = {key: int(reported.get(key) or 0) for key in USAGE_KEYS}
-    if model in OPENAI_REASONING_MODELS or is_openai_model(model):
-        raw = reported.get("provider_usage") or {}
-        details = raw.get("prompt_tokens_details") or {}
+    usage = {key: int(reported.get(key) or 0) for key in _RATE_KEYS}
+    if is_openai_model(model):
+        details = (reported.get("provider_usage") or {}).get(
+            "prompt_tokens_details"
+        ) or {}
         cached = int(details.get("cached_tokens") or usage["cached_input_tokens"] or 0)
-        cache_write = int(
-            details.get("cache_write_tokens")
-            or usage["cache_creation_input_tokens"]
-            or 0
-        )
         usage["cached_input_tokens"] = cached
-        usage["cache_creation_input_tokens"] = cache_write
-        usage["input_tokens"] = max(0, usage["input_tokens"] - cached - cache_write)
+        usage["input_tokens"] = max(0, usage["input_tokens"] - cached)
     return usage
 
 
@@ -142,14 +126,19 @@ class PriceSchedule:
             rates = upper
         return (
             sum(
-                (
-                    tokens[key] * Decimal(rates[rate])
-                    for key, rate in _RATE_KEYS.items()
-                ),
+                (tokens[k] * Decimal(rates[r]) for k, r in _RATE_KEYS.items()),
                 Decimal(0),
             )
             / MILLION
         )
+
+
+@dataclass
+class _RoleStats:
+    requests: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: Decimal = Decimal(0)
 
 
 class BudgetTracker:
@@ -158,50 +147,36 @@ class BudgetTracker:
     def __init__(self, schedule: PriceSchedule, limit: Decimal) -> None:
         self.schedule = schedule
         self.limit = limit
-        self._cost_by_role: dict[str, Decimal] = {}
-        self._usage_by_role: dict[str, dict[str, int]] = {}
-        self._requests_by_role: dict[str, int] = {}
+        self._stats: dict[str, _RoleStats] = {}
 
     @property
     def total_cost(self) -> Decimal:
         """Return total estimated USD spent across all roles so far."""
-        return sum(self._cost_by_role.values(), Decimal(0))
+        return sum((s.cost_usd for s in self._stats.values()), Decimal(0))
 
     def cost_for(self, role: str) -> Decimal:
         """Return estimated USD spent by *role*."""
-        return self._cost_by_role.get(role, Decimal(0))
+        stats = self._stats.get(role)
+        return stats.cost_usd if stats is not None else Decimal(0)
 
-    def usage_for(self, role: str) -> dict[str, int]:
-        """Return cumulative token usage for *role*."""
-        return dict(self._usage_by_role.get(role, {key: 0 for key in USAGE_KEYS}))
-
-    def requests_for(self, role: str) -> int:
-        """Return number of requests sent by *role*."""
-        return self._requests_by_role.get(role, 0)
-
-    def check_before_request(self, role: str) -> None:
-        """Raise CostLimitReached if the shared guardrail has been reached."""
-        if self.total_cost >= self.limit:
-            raise CostLimitReached(
-                f"Cost guardrail of ${format_usd(self.limit)} reached before {role} request "
-                f"(spent ${format_usd(self.total_cost)})"
+    def role_costs(
+        self, role_specs: Sequence[tuple[str, str, str]]
+    ) -> tuple[RoleCost, ...]:
+        """Return formatted RoleCost entries for `(role, label, model)` tuples."""
+        result: list[RoleCost] = []
+        for role, label, model in role_specs:
+            stats = self._stats.get(role, _RoleStats())
+            result.append(
+                RoleCost(
+                    label=label,
+                    model=model,
+                    requests=stats.requests,
+                    input_tokens=stats.input_tokens,
+                    output_tokens=stats.output_tokens,
+                    estimated_cost_usd=stats.cost_usd,
+                )
             )
-
-    def record(
-        self, role: str, model: str, reported_usage: Mapping[str, Any] | None
-    ) -> Decimal:
-        """Record one request's usage and cost under *role*."""
-        reported = reported_usage or {}
-        billable = billable_usage(model, reported)
-        cost = self.schedule.estimate(model, billable)
-        self._cost_by_role[role] = self._cost_by_role.get(role, Decimal(0)) + cost
-        role_usage = self._usage_by_role.setdefault(
-            role, {key: 0 for key in USAGE_KEYS}
-        )
-        for key in USAGE_KEYS:
-            role_usage[key] += billable[key]
-        self._requests_by_role[role] = self._requests_by_role.get(role, 0) + 1
-        return cost
+        return tuple(result)
 
     def call_client(
         self,
@@ -213,21 +188,23 @@ class BudgetTracker:
         json_schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Enforce budget, invoke *client.call*, and record usage under *role*."""
-        self.check_before_request(role)
-        result: dict[str, Any]
-        try:
-            if json_schema is None:
-                result = client.call(prompt)
-            else:
-                result = client.call(prompt, json_schema=json_schema)
-        except Exception as exc:  # noqa: BLE001
-            result = {
-                "success": False,
-                "response": None,
-                "usage": {},
-                "error": str(exc),
-            }
+        if self.total_cost >= self.limit:
+            raise CostLimitReached(
+                f"Cost guardrail of ${format_usd(self.limit)} reached before {role} request "
+                f"(spent ${format_usd(self.total_cost)})"
+            )
+        result: dict[str, Any] = (
+            client.call(prompt)
+            if json_schema is None
+            else client.call(prompt, json_schema=json_schema)
+        )
         raw_usage = result.get("usage")
-        usage = raw_usage if isinstance(raw_usage, Mapping) else None
-        self.record(role, model, usage)
+        billable = billable_usage(
+            model, raw_usage if isinstance(raw_usage, Mapping) else {}
+        )
+        stats = self._stats.setdefault(role, _RoleStats())
+        stats.requests += 1
+        stats.input_tokens += billable["input_tokens"]
+        stats.output_tokens += billable["output_tokens"]
+        stats.cost_usd += self.schedule.estimate(model, billable)
         return result

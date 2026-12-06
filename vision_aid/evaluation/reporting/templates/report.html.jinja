@@ -2,31 +2,30 @@
 <span class="badge badge-{{ kind }}">{{ label }}</span>
 {%- endmacro %}
 
-{% macro render_match_items(matches) -%}
-{% if not matches %}
-<p class="muted">No match recorded.</p>
-{% else %}
+{% macro freq_badge(caught, total, multi_run) -%}
+{% if multi_run -%}
+  {% set kind = "neutral" if total == 0 else ("ok" if caught == total else ("miss" if caught == 0 else "partial")) -%}
+  {{ badge(caught ~ "/" ~ total, kind) }}
+{%- else -%}
+  {{ badge("Caught", "ok") if caught > 0 else badge("Miss", "miss") }}
+{%- endif %}
+{%- endmacro %}
+
+{% macro render_matches(matches) -%}
 {% for match in matches %}
 <div class="match-entry">
   <div class="match-header">
-    <span class="match-url">{{ match.page_url }}</span>
-    <span class="match-ids">
-      {% if match.finding_ids %}
-        {% for fid in match.finding_ids %}<code>{{ fid }}</code>{% if not loop.last %} {% endif %}{% endfor %}
-      {% else %}
-        <span class="muted">No match</span>
-      {% endif %}
-    </span>
+    <strong>{{ match.page_url }}</strong>
+    {% if match.finding_ids %}
+      {% for fid in match.finding_ids %}<code>{{ fid }}</code>{% if not loop.last %} {% endif %}{% endfor %}
+    {% else %}
+      <span class="muted">No match</span>
+    {% endif %}
   </div>
-  {% if match.match_reason %}
-  <div class="match-reason"><strong>Reason:</strong> {{ match.match_reason }}</div>
-  {% endif %}
-  {% if match.review_notes %}
-  <div class="match-notes"><strong>Notes:</strong> {{ match.review_notes }}</div>
-  {% endif %}
+  {% if match.match_reason %}<div><strong>Reason:</strong> {{ match.match_reason }}</div>{% endif %}
+  {% if match.review_notes %}<div><strong>Notes:</strong> {{ match.review_notes }}</div>{% endif %}
 </div>
 {% endfor %}
-{% endif %}
 {%- endmacro %}
 <!DOCTYPE html>
 <html lang="en">
@@ -37,7 +36,6 @@
   <style>{{ styles | safe }}</style>
 </head>
 <body>
-  <a class="skip-link" href="#main">Skip to report content</a>
   <header class="report-header">
     <div class="header-top">
       <div>
@@ -46,10 +44,10 @@
           Generated: {{ report.generated_at }} |
           Matcher: <code>{{ report.matcher_model }}</code> |
           Audit: {{ report.human_audit_filename }} |
-          Pages: {{ page_count }} |
+          Pages: {{ report.page_urls | length }} |
           Runs: {{ completed_runs_count }}/{{ report.requested_runs }} |
           Pricing: {{ report.pricing_version }} |
-          Cost Guardrail: {{ max_cost_usd }}
+          Cost Guardrail: {{ report.max_cost_usd | usd }}
         </div>
       </div>
       <button type="button" id="print-report" class="btn no-print">Print report</button>
@@ -60,36 +58,29 @@
       Summary rates and catch frequencies cover completed runs only.
     </p>
     {% endif %}
-    <nav class="section-nav no-print" aria-label="Report sections">
-      <a href="#price-performance">Price-to-Performance</a>
-      <a href="#rates">Detection Rates</a>
-      <a href="#cost">Cost by Role</a>
-      <a href="#runs">Runs Summary</a>
-      <a href="#findings">Granular Findings</a>
-    </nav>
   </header>
 
   <main id="main">
     <section id="price-performance" class="cards" aria-label="Headline metrics">
       <div class="card headline">
         <div class="card-label">LLM Catch Rate</div>
-        <div class="card-value">{{ cards.llm_rate }}</div>
-        <div class="card-sub">{{ cards.llm_sub }}</div>
+        <div class="card-value">{{ (summary.llm_rate_stats.mean if summary.llm_rate_stats else none) | pct }}</div>
+        <div class="card-sub">{{ summary.llm_rate_stats | rate_sub((primary_score.llm_catches_on_non_programmatic ~ "/" ~ primary_score.non_programmatic_findings if primary_score else "0/0") ~ " non-programmatic findings") }}</div>
       </div>
       <div class="card headline">
         <div class="card-label">LLM Cost / Run</div>
-        <div class="card-value">{{ cards.llm_cost_per_run }}</div>
-        <div class="card-sub">Series total: {{ total_cost_usd }} / {{ max_cost_usd }} limit</div>
+        <div class="card-value">{{ summary.mean_llm_cost_usd | usd }}</div>
+        <div class="card-sub">Series total: {{ report.total_cost_usd | usd }} / {{ report.max_cost_usd | usd }} limit</div>
       </div>
       <div class="card">
         <div class="card-label">Programmatic Rate</div>
-        <div class="card-value">{{ cards.prog_rate }}</div>
-        <div class="card-sub">{{ cards.prog_sub }}</div>
+        <div class="card-value">{{ summary.programmatic_rate | pct }}</div>
+        <div class="card-sub">{{ (primary_score.programmatic_catches ~ "/" ~ primary_score.total_findings if primary_score else "0/0") }} total findings</div>
       </div>
       <div class="card">
         <div class="card-label">Overall Rate</div>
-        <div class="card-value">{{ cards.overall_rate }}</div>
-        <div class="card-sub">{{ cards.overall_sub }}</div>
+        <div class="card-value">{{ (summary.overall_rate_stats.mean if summary.overall_rate_stats else none) | pct }}</div>
+        <div class="card-sub">{{ summary.overall_rate_stats | rate_sub((primary_score.overall_catches ~ "/" ~ primary_score.total_findings if primary_score else "0/0") ~ " total findings") }}</div>
       </div>
     </section>
 
@@ -108,15 +99,22 @@
             </tr>
           </thead>
           <tbody>
-            {% for row in rate_rows %}
+            {% for label, stats in [("LLM (non-programmatic)", summary.llm_rate_stats), ("Overall", summary.overall_rate_stats)] %}
             <tr>
-              <th scope="row">{{ row.label }}</th>
-              <td class="num">{{ row.mean }}</td>
-              <td class="num">{{ row.min }}</td>
-              <td class="num">{{ row.max }}</td>
-              <td class="num">{{ row.stdev }}</td>
+              <th scope="row">{{ label }}</th>
+              <td class="num">{{ (stats.mean if stats else none) | pct }}</td>
+              <td class="num">{{ (stats.min if stats else none) | pct }}</td>
+              <td class="num">{{ (stats.max if stats else none) | pct }}</td>
+              <td class="num">{{ (stats.stdev if stats else none) | pct }}</td>
             </tr>
             {% endfor %}
+            <tr>
+              <th scope="row">Programmatic</th>
+              <td class="num">{{ summary.programmatic_rate | pct }}</td>
+              <td class="num">{{ summary.programmatic_rate | pct }}</td>
+              <td class="num">{{ summary.programmatic_rate | pct }}</td>
+              <td class="num">{{ "0.0%" if summary.programmatic_rate is not none else "N/A" }}</td>
+            </tr>
           </tbody>
           {% else %}
           <thead>
@@ -127,13 +125,21 @@
             </tr>
           </thead>
           <tbody>
-            {% for row in rate_rows %}
             <tr>
-              <th scope="row">{{ row.label }}</th>
-              <td class="num">{{ row.rate }}</td>
-              <td class="num">{{ row.fraction }}</td>
+              <th scope="row">LLM (non-programmatic)</th>
+              <td class="num">{{ (primary_score.llm_rate if primary_score else none) | pct }}</td>
+              <td class="num">{{ primary_score.llm_catches_on_non_programmatic ~ "/" ~ primary_score.non_programmatic_findings if primary_score else "0/0" }}</td>
             </tr>
-            {% endfor %}
+            <tr>
+              <th scope="row">Programmatic</th>
+              <td class="num">{{ (primary_score.programmatic_rate if primary_score else none) | pct }}</td>
+              <td class="num">{{ primary_score.programmatic_catches ~ "/" ~ primary_score.total_findings if primary_score else "0/0" }}</td>
+            </tr>
+            <tr>
+              <th scope="row">Overall</th>
+              <td class="num">{{ (primary_score.overall_rate if primary_score else none) | pct }}</td>
+              <td class="num">{{ primary_score.overall_catches ~ "/" ~ primary_score.total_findings if primary_score else "0/0" }}</td>
+            </tr>
           </tbody>
           {% endif %}
         </table>
@@ -155,24 +161,24 @@
             </tr>
           </thead>
           <tbody>
-            {% for rc in role_rows %}
+            {% for rc in report.role_costs %}
             <tr>
               <th scope="row">{{ rc.label }}</th>
               <td><code>{{ rc.model }}</code></td>
-              <td class="num">{{ rc.requests }}</td>
-              <td class="num">{{ rc.input_tokens }}</td>
-              <td class="num">{{ rc.output_tokens }}</td>
-              <td class="num">{{ rc.estimated_cost }}</td>
+              <td class="num">{{ "{:,}".format(rc.requests) }}</td>
+              <td class="num">{{ "{:,}".format(rc.input_tokens) }}</td>
+              <td class="num">{{ "{:,}".format(rc.output_tokens) }}</td>
+              <td class="num">{{ rc.estimated_cost_usd | usd }}</td>
             </tr>
             {% endfor %}
           </tbody>
           <tfoot>
             <tr>
               <th scope="row" colspan="2">Total (Series)</th>
-              <td class="num">{{ totals.requests }}</td>
-              <td class="num">{{ totals.input_tokens }}</td>
-              <td class="num">{{ totals.output_tokens }}</td>
-              <td class="num">{{ total_cost_usd }}</td>
+              <td class="num">{{ "{:,}".format(report.role_costs | sum(attribute="requests")) }}</td>
+              <td class="num">{{ "{:,}".format(report.role_costs | sum(attribute="input_tokens")) }}</td>
+              <td class="num">{{ "{:,}".format(report.role_costs | sum(attribute="output_tokens")) }}</td>
+              <td class="num">{{ report.total_cost_usd | usd }}</td>
             </tr>
           </tfoot>
         </table>
@@ -195,15 +201,15 @@
             </tr>
           </thead>
           <tbody>
-            {% for run in run_rows %}
+            {% for run in report.runs %}
             <tr>
               <th scope="row" class="nowrap">Run {{ run.run_number }}</th>
-              <td>{{ badge(run.status_label, run.status_kind) }}</td>
-              <td class="num">{{ run.programmatic_rate }}</td>
-              <td class="num">{{ run.llm_rate }}</td>
-              <td class="num">{{ run.overall_rate }}</td>
-              <td class="num">{{ run.llm_cost }}</td>
-              <td>{{ run.notes }}</td>
+              <td>{{ badge("Complete", "ok") if run.complete else badge("Incomplete", "miss") }}</td>
+              <td class="num">{{ (run.score.programmatic_rate if run.score else none) | pct }}</td>
+              <td class="num">{{ (run.score.llm_rate if run.score else none) | pct }}</td>
+              <td class="num">{{ (run.score.overall_rate if run.score else none) | pct }}</td>
+              <td class="num">{{ run.llm_cost_usd | usd }}</td>
+              <td>{{ run.incomplete_reason or "" }}</td>
             </tr>
             {% endfor %}
           </tbody>
@@ -213,12 +219,10 @@
 
     <section id="findings" aria-labelledby="findings-heading">
       <div class="section-header-row">
-        <h2 id="findings-heading">Granular Findings ({{ finding_rows | length }})</h2>
+        <h2 id="findings-heading">Granular Findings ({{ summary.finding_summaries | length }})</h2>
         <button type="button" id="toggle-all-findings" class="btn no-print">Expand all</button>
       </div>
-      <p class="section-help">
-        Expand any issue row to inspect programmatic match details, per-run LLM match IDs, match reasons, and review notes — including LLM matches on programmatically covered findings.
-      </p>
+      <p class="muted">Expand any issue row to inspect programmatic and per-run LLM match details.</p>
       <div class="table-scroll">
         <table id="findings-table">
           <thead>
@@ -232,50 +236,31 @@
             </tr>
           </thead>
           <tbody>
-            {% for row in finding_rows %}
+            {% for item in summary.finding_summaries %}
+            {% set hf = item.finding %}
             <tr>
               <td class="issue-col">
                 <details class="finding-disclosure">
                   <summary class="finding-summary">
-                    <span class="issue-title">{{ row.problem }}</span>
-                    <span class="issue-meta">
-                      <code>{{ row.finding_id }}</code>{% if row.source_element %} · {{ row.source_element }}{% endif %}
-                    </span>
+                    <span>{{ hf.problem }}</span>
+                    <span class="issue-meta"><code>{{ hf.human_finding_id }}</code>{% if hf.source_element.strip() %} · {{ hf.source_element.strip() }}{% endif %}</span>
                   </summary>
                   <div class="finding-detail-panel">
-                    <div class="detail-meta">
-                      ID: <code>{{ row.finding_id }}</code>{% if row.source_element %} · Element: {{ row.source_element }}{% endif %} · Scope: {{ row.scope }} · WCAG: {{ row.wcag }}
-                    </div>
-                    {% if row.show_overlap_note %}
-                    <p class="overlap-note">
-                      Programmatically covered — LLM match shown below for visibility
-                      (excluded from headline LLM catch rate).
-                    </p>
+                    {% if item.programmatic_caught and item.llm_catch_count > 0 %}
+                    <p class="overlap-note">Programmatically covered — LLM match shown below for visibility (excluded from headline LLM catch rate).</p>
                     {% endif %}
                     <div class="detail-grid">
-                      <div class="detail-section">
+                      <div>
                         <h4>Programmatic Match Details</h4>
-                        {% if row.programmatic_matches %}
-                          {{ render_match_items(row.programmatic_matches) }}
-                        {% else %}
-                          <p class="muted">No programmatic match.</p>
-                        {% endif %}
+                        {% if item.programmatic_matches %}{{ render_matches(item.programmatic_matches) }}{% else %}<p class="muted">No programmatic match.</p>{% endif %}
                       </div>
-                      <div class="detail-section">
+                      <div>
                         <h4>LLM Match Details</h4>
-                        {% if row.llm_matches_by_run %}
-                          {% if multi_run %}
-                            {% for run_num, matches in row.llm_matches_by_run %}
-                            <div class="run-match-group">
-                              <div class="run-match-label">Run {{ run_num }}</div>
-                              {{ render_match_items(matches) }}
-                            </div>
-                            {% endfor %}
-                          {% else %}
-                            {% for _run_num, matches in row.llm_matches_by_run %}
-                              {{ render_match_items(matches) }}
-                            {% endfor %}
-                          {% endif %}
+                        {% if item.llm_matches_by_run %}
+                          {% for run_num, matches in item.llm_matches_by_run %}
+                            {% if multi_run %}<div class="run-match-label">Run {{ run_num }}</div>{% endif %}
+                            {{ render_matches(matches) }}
+                          {% endfor %}
                         {% else %}
                           <p class="muted">No LLM match.</p>
                         {% endif %}
@@ -284,11 +269,11 @@
                   </div>
                 </details>
               </td>
-              <td class="nowrap">{{ row.wcag }}</td>
-              <td class="nowrap">{{ row.scope }}</td>
-              <td class="nowrap">{{ badge(row.prog_badge.label, row.prog_badge.kind) }}</td>
-              <td class="nowrap">{{ badge(row.llm_badge.label, row.llm_badge.kind) }}</td>
-              <td class="nowrap">{{ badge(row.overall_badge.label, row.overall_badge.kind) }}</td>
+              <td class="nowrap">{{ hf | wcag }}</td>
+              <td class="nowrap">{{ "Global" if hf.page_scope == "global" else "Page-local" }}</td>
+              <td class="nowrap">{{ badge("Caught", "ok") if item.programmatic_caught else badge("Miss", "miss") }}</td>
+              <td class="nowrap">{{ freq_badge(item.llm_catch_count, item.completed_runs, multi_run) }}</td>
+              <td class="nowrap">{{ freq_badge(item.overall_catch_count, item.completed_runs, multi_run) }}</td>
             </tr>
             {% endfor %}
           </tbody>

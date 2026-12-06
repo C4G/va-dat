@@ -1,11 +1,12 @@
-"""In-memory automated evaluation runner and scoring."""
+"""In-memory automated evaluation runner, programmatic cache, and scoring."""
 
 from __future__ import annotations
 
 import copy
+import json
 import statistics
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -31,9 +32,15 @@ from processing_scripts.llm_preprocessing.nontext_checklist_03 import (
 from processing_scripts.llm_preprocessing.semantic_checklist_01 import (
     extract as cl01_extract,
 )
-from vision_aid.evaluation.human_audit import import_all_human_findings
+from processing_scripts.programmatic.forms_checklist_02 import audit_forms
+from processing_scripts.programmatic.nontext_checklist_03 import audit_nontext
+from processing_scripts.programmatic.semantic_checklist_01 import audit_html_file
+from vision_aid.evaluation.inputs import load_human_findings, load_snapshots
 from vision_aid.evaluation.matcher import DEFAULT_MATCHER_MODEL, Matcher, MatcherFailure
-from vision_aid.evaluation.normalization import normalize_prompt_response
+from vision_aid.evaluation.normalization import (
+    normalize_programmatic_findings,
+    normalize_prompt_response,
+)
 from vision_aid.evaluation.pricing import (
     DEFAULT_SCHEDULE,
     BudgetTracker,
@@ -41,58 +48,47 @@ from vision_aid.evaluation.pricing import (
     PriceSchedule,
     api_key_for,
 )
-from vision_aid.evaluation.programmatic import (
-    resolve_programmatic_matches,
-    run_programmatic_checks,
-)
 from vision_aid.evaluation.reporting import write_report
 from vision_aid.evaluation.schemas import (
     EvaluationReport,
     EvaluationRole,
     EvaluationRun,
-    FindingEvaluation,
-    FindingPageMatch,
     FindingSeriesSummary,
-    HumanAudit,
     HumanFinding,
     MatchDecision,
     RateStats,
-    RoleCost,
     RunScore,
     SeriesSummary,
     ToolFinding,
 )
-from vision_aid.evaluation.snapshots import load_snapshots
 
 DEFAULT_MODEL = "claude-haiku-5-5"
-
-_ROLE_LABELS = (
-    (EvaluationRole.PROGRAMMATIC_MATCHER, "Programmatic Matcher"),
-    (EvaluationRole.MODEL_UNDER_TEST, "Model Under Test"),
-    (EvaluationRole.LLM_MATCHER, "LLM Matcher"),
-)
+PROGRAMMATIC_CACHE_FILENAME = "programmatic-matches.json"
 
 
 @dataclass(frozen=True)
 class PreparedPage:
-    """In-memory prompts and extracted page structure evidence for one snapshot."""
+    """In-memory prompts, page evidence, and programmatic findings for one snapshot."""
 
     page_url: str
     prompts: tuple[tuple[str, str], ...]
     page_evidence: dict[str, Any]
+    programmatic_findings: tuple[ToolFinding, ...]
 
 
 def prepare_page_inputs(page_url: str, html_path: Path) -> PreparedPage:
-    """Run va-dat extraction, Pass 1 filtering, and prompt building entirely in memory."""
-    sem_findings, form_findings, ntext_findings, _ = run_programmatic_checks(
-        html_path,
-        page_url=page_url,
-    )
+    """Run programmatic checks, va-dat extraction, filtering, and prompt building once."""
     html_str = str(html_path)
+    sem_findings = audit_html_file(html_str)
+    form_findings = audit_forms(html_str)
+    ntext_findings = audit_nontext(html_str)
+    programmatic_findings = normalize_programmatic_findings(
+        sem_findings + form_findings + ntext_findings
+    )
+
     cl01_payload = cl01_extract(html_str)
     cl02_payload = cl02_extract(html_str)
     cl03_payload = cl03_extract(html_str)
-
     page_evidence = {
         "cl01_payload": copy.deepcopy(cl01_payload),
         "cl02_payload": copy.deepcopy(cl02_payload),
@@ -108,12 +104,9 @@ def prepare_page_inputs(page_url: str, html_path: Path) -> PreparedPage:
 
     prompts: list[tuple[str, str]] = []
     for spec in PROMPT_REGISTRY:
-        if spec.is_summary:
+        if spec.is_summary or spec.name in filter_flags["skip_prompts"]:
             continue
-        if spec.name in filter_flags["skip_prompts"]:
-            continue
-        slicer_fn = get_slicer(spec.payload_slicer)
-        payload_json = slicer_fn(payloads[spec.checklist])
+        payload_json = get_slicer(spec.payload_slicer)(payloads[spec.checklist])
         if spec.skip_if_empty and is_empty_slice(payload_json):
             continue
         prompts.append((spec.name, fill_template(spec, payload_json)))
@@ -122,120 +115,123 @@ def prepare_page_inputs(page_url: str, html_path: Path) -> PreparedPage:
         page_url=page_url,
         prompts=tuple(prompts),
         page_evidence=page_evidence,
+        programmatic_findings=programmatic_findings,
     )
 
 
-def _append_page_match(
-    matches_by_id: dict[str, list[FindingPageMatch]],
+def _resolve_programmatic_matches(
     *,
-    human_finding_id: str,
-    page_url: str,
-    decision: MatchDecision | None,
-) -> None:
-    """Record a matched or annotated decision for one human finding on one page."""
-    if decision is not None and (decision.matched or decision.review_notes):
-        matches_by_id.setdefault(human_finding_id, []).append(
-            FindingPageMatch(
-                page_url=page_url,
-                finding_ids=decision.finding_ids,
-                match_reason=decision.match_reason,
-                review_notes=decision.review_notes,
-            )
+    snapshots_dir: Path,
+    prepared_pages: Sequence[PreparedPage],
+    audits_by_url: dict[str, tuple[HumanFinding, ...]],
+    matcher: Matcher,
+) -> dict[str, dict[str, MatchDecision]]:
+    """Load cached programmatic matches per URL and populate missing URLs lazily."""
+    cache_path = snapshots_dir / PROGRAMMATIC_CACHE_FILENAME
+    if cache_path.is_file():
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        if not isinstance(cache, dict) or not isinstance(cache.get("pages"), dict):
+            raise TypeError(f"Invalid programmatic match cache format: {cache_path}")
+    else:
+        cache = {"pages": {}}
+
+    pages_cache: dict[str, Any] = cache["pages"]
+    decisions_by_url: dict[str, dict[str, MatchDecision]] = {}
+
+    for page in prepared_pages:
+        if page.page_url in pages_cache:
+            raw_decisions = pages_cache[page.page_url].get("decisions")
+            if not isinstance(raw_decisions, dict):
+                raise TypeError("Cached programmatic page entry is missing 'decisions'")
+            decisions_by_url[page.page_url] = {
+                hid: MatchDecision(
+                    human_finding_id=hid,
+                    finding_ids=tuple(item.get("finding_ids") or ()),
+                    match_reason=str(item.get("match_reason") or ""),
+                    review_notes=str(item.get("review_notes") or ""),
+                )
+                for hid, item in raw_decisions.items()
+            }
+            continue
+
+        decisions = matcher.match_page(
+            role=EvaluationRole.PROGRAMMATIC_MATCHER,
+            source="programmatic",
+            page_url=page.page_url,
+            human_findings=audits_by_url[page.page_url],
+            candidate_findings=page.programmatic_findings,
+        )
+        pages_cache[page.page_url] = {
+            "matcher_model": matcher.model,
+            "decisions": {
+                hid: {
+                    "finding_ids": list(dec.finding_ids),
+                    "match_reason": dec.match_reason,
+                    "review_notes": dec.review_notes,
+                }
+                for hid, dec in decisions.items()
+            },
+        }
+        decisions_by_url[page.page_url] = decisions
+        cache_path.write_text(
+            json.dumps(cache, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
+            encoding="utf-8",
         )
 
+    return decisions_by_url
 
-def score_run(
-    *,
+
+def _collect_matches_by_id(
     page_urls: Sequence[str],
-    audits_by_url: dict[str, HumanAudit],
-    programmatic_decisions_by_url: dict[str, dict[str, MatchDecision]],
-    llm_decisions_by_url: dict[str, dict[str, MatchDecision]],
-) -> tuple[RunScore, tuple[FindingEvaluation, ...]]:
-    """Compute Programmatic, LLM, and Overall catch rates across evaluated pages.
-
-    Each original human finding (including Global findings evaluated on every page)
-    is counted once per run; a finding is caught by a source if matched on any page.
-    """
-    unique_findings: dict[str, HumanFinding] = {}
-    prog_matches_by_id: dict[str, list[FindingPageMatch]] = {}
-    llm_matches_by_id: dict[str, list[FindingPageMatch]] = {}
-
+    audits_by_url: dict[str, tuple[HumanFinding, ...]],
+    decisions_by_url: dict[str, dict[str, MatchDecision]],
+) -> dict[str, tuple[MatchDecision, ...]]:
+    """Collect matched or annotated decisions per human_finding_id with page_url attached."""
+    grouped: dict[str, list[MatchDecision]] = {}
     for url in page_urls:
-        prog_decisions = programmatic_decisions_by_url.get(url, {})
-        llm_decisions = llm_decisions_by_url.get(url, {})
-        for hf in audits_by_url[url].human_findings:
-            hid = hf.human_finding_id
-            unique_findings.setdefault(hid, hf)
-            _append_page_match(
-                prog_matches_by_id,
-                human_finding_id=hid,
-                page_url=url,
-                decision=prog_decisions.get(hid),
-            )
-            _append_page_match(
-                llm_matches_by_id,
-                human_finding_id=hid,
-                page_url=url,
-                decision=llm_decisions.get(hid),
-            )
+        decisions = decisions_by_url.get(url, {})
+        for hf in audits_by_url[url]:
+            dec = decisions.get(hf.human_finding_id)
+            if dec is not None and (dec.matched or dec.review_notes):
+                grouped.setdefault(hf.human_finding_id, []).append(
+                    replace(dec, page_url=url)
+                )
+    return {hid: tuple(items) for hid, items in grouped.items()}
 
-    evaluations: list[FindingEvaluation] = []
-    programmatic_catches = 0
-    non_programmatic_count = 0
-    llm_catches_on_non_programmatic = 0
-    llm_total_catches = 0
+
+def _score_run(
+    unique_findings: dict[str, HumanFinding],
+    prog_caught_ids: set[str],
+    llm_matches_by_id: dict[str, tuple[MatchDecision, ...]],
+) -> RunScore:
+    """Compute Programmatic, LLM, and Overall catch rates for one completed run."""
+    total = len(unique_findings)
+    prog_catches = len(prog_caught_ids)
+    non_prog = total - prog_catches
+    llm_on_non_prog = 0
     overall_catches = 0
 
-    for hid, hf in unique_findings.items():
-        prog_matches = tuple(prog_matches_by_id.get(hid, ()))
-        llm_matches = tuple(llm_matches_by_id.get(hid, ()))
-        prog_caught = any(m.finding_ids for m in prog_matches)
-        llm_caught = any(m.finding_ids for m in llm_matches)
-        overall_caught = prog_caught or llm_caught
-
-        if prog_caught:
-            programmatic_catches += 1
-        else:
-            non_programmatic_count += 1
-            if llm_caught:
-                llm_catches_on_non_programmatic += 1
-        if llm_caught:
-            llm_total_catches += 1
-        if overall_caught:
+    for hid in unique_findings:
+        prog_caught = hid in prog_caught_ids
+        llm_caught = any(m.matched for m in llm_matches_by_id.get(hid, ()))
+        if not prog_caught and llm_caught:
+            llm_on_non_prog += 1
+        if prog_caught or llm_caught:
             overall_catches += 1
 
-        evaluations.append(
-            FindingEvaluation(
-                finding=hf,
-                programmatic_caught=prog_caught,
-                llm_caught=llm_caught,
-                overall_caught=overall_caught,
-                programmatic_matches=prog_matches,
-                llm_matches=llm_matches,
-            )
-        )
-
-    total = len(unique_findings)
-    score = RunScore(
+    return RunScore(
         total_findings=total,
-        programmatic_catches=programmatic_catches,
-        programmatic_rate=(programmatic_catches / total) if total else 0.0,
-        non_programmatic_findings=non_programmatic_count,
-        llm_catches_on_non_programmatic=llm_catches_on_non_programmatic,
-        llm_rate=(
-            llm_catches_on_non_programmatic / non_programmatic_count
-            if non_programmatic_count
-            else None
-        ),
-        llm_total_catches=llm_total_catches,
+        programmatic_catches=prog_catches,
+        programmatic_rate=(prog_catches / total) if total else 0.0,
+        non_programmatic_findings=non_prog,
+        llm_catches_on_non_programmatic=llm_on_non_prog,
+        llm_rate=(llm_on_non_prog / non_prog) if non_prog else None,
         overall_catches=overall_catches,
         overall_rate=(overall_catches / total) if total else 0.0,
     )
-    return score, tuple(evaluations)
 
 
 def _compute_rate_stats(values: Sequence[float]) -> RateStats | None:
-    """Compute mean, min, max, and sample standard deviation for a non-empty rate series."""
     if not values:
         return None
     return RateStats(
@@ -247,8 +243,13 @@ def _compute_rate_stats(values: Sequence[float]) -> RateStats | None:
     )
 
 
-def summarize_series(runs: Sequence[EvaluationRun]) -> SeriesSummary:
-    """Aggregate multi-run statistics and per-finding catch frequencies over completed runs."""
+def _summarize_series(
+    runs: Sequence[EvaluationRun],
+    unique_findings: dict[str, HumanFinding],
+    prog_matches_by_id: dict[str, tuple[MatchDecision, ...]],
+    llm_matches_per_run: Sequence[tuple[int, dict[str, tuple[MatchDecision, ...]]]],
+) -> SeriesSummary:
+    """Aggregate multi-run statistics and per-finding catch frequencies."""
     completed = [r for r in runs if r.complete and r.score is not None]
     if not completed:
         return SeriesSummary(
@@ -273,46 +274,33 @@ def summarize_series(runs: Sequence[EvaluationRun]) -> SeriesSummary:
         len(completed)
     )
 
-    finding_order: list[str] = []
-    finding_meta: dict[
-        str, tuple[HumanFinding, bool, tuple[FindingPageMatch, ...]]
-    ] = {}
-    llm_counts: dict[str, int] = {}
-    overall_counts: dict[str, int] = {}
-    llm_matches_by_run: dict[str, list[tuple[int, tuple[FindingPageMatch, ...]]]] = {}
-
-    for run in completed:
-        for item in run.findings:
-            hid = item.finding.human_finding_id
-            if hid not in finding_meta:
-                finding_order.append(hid)
-                finding_meta[hid] = (
-                    item.finding,
-                    item.programmatic_caught,
-                    item.programmatic_matches,
-                )
-                llm_counts[hid] = 0
-                overall_counts[hid] = 0
-                llm_matches_by_run[hid] = []
-            if item.llm_caught:
-                llm_counts[hid] += 1
-            if item.overall_caught:
-                overall_counts[hid] += 1
-            if item.llm_matches:
-                llm_matches_by_run[hid].append((run.run_number, item.llm_matches))
-
-    finding_summaries = tuple(
-        FindingSeriesSummary(
-            finding=finding_meta[hid][0],
-            programmatic_caught=finding_meta[hid][1],
-            programmatic_matches=finding_meta[hid][2],
-            completed_runs=len(completed),
-            llm_catch_count=llm_counts[hid],
-            overall_catch_count=overall_counts[hid],
-            llm_matches_by_run=tuple(llm_matches_by_run[hid]),
+    finding_summaries: list[FindingSeriesSummary] = []
+    for hid, hf in unique_findings.items():
+        prog_matches = prog_matches_by_id.get(hid, ())
+        prog_caught = any(m.matched for m in prog_matches)
+        llm_count = 0
+        overall_count = 0
+        by_run: list[tuple[int, tuple[MatchDecision, ...]]] = []
+        for run_num, run_matches in llm_matches_per_run:
+            matches = run_matches.get(hid, ())
+            llm_caught = any(m.matched for m in matches)
+            if llm_caught:
+                llm_count += 1
+            if prog_caught or llm_caught:
+                overall_count += 1
+            if matches:
+                by_run.append((run_num, matches))
+        finding_summaries.append(
+            FindingSeriesSummary(
+                finding=hf,
+                programmatic_caught=prog_caught,
+                programmatic_matches=prog_matches,
+                completed_runs=len(completed),
+                llm_catch_count=llm_count,
+                overall_catch_count=overall_count,
+                llm_matches_by_run=tuple(by_run),
+            )
         )
-        for hid in finding_order
-    )
 
     return SeriesSummary(
         completed_runs=len(completed),
@@ -320,12 +308,11 @@ def summarize_series(runs: Sequence[EvaluationRun]) -> SeriesSummary:
         llm_rate_stats=_compute_rate_stats(llm_rates),
         overall_rate_stats=_compute_rate_stats(overall_rates),
         mean_llm_cost_usd=mean_llm_cost,
-        finding_summaries=finding_summaries,
+        finding_summaries=tuple(finding_summaries),
     )
 
 
 def _create_evaluation_dir(output_root: Path, model: str, now: datetime) -> Path:
-    """Create a unique timestamped directory for one evaluation report."""
     output_root.mkdir(parents=True, exist_ok=True)
     slug = f"{now.strftime('%Y%m%d-%H%M%S')}-{model}"
     candidate = output_root / slug
@@ -337,37 +324,6 @@ def _create_evaluation_dir(output_root: Path, model: str, now: datetime) -> Path
     return candidate
 
 
-def _build_role_costs(
-    budget: BudgetTracker,
-    *,
-    model: str,
-    matcher_model: str,
-) -> tuple[RoleCost, ...]:
-    """Assemble per-role token and USD cost summaries from the shared budget tracker."""
-    models_by_role = {
-        EvaluationRole.PROGRAMMATIC_MATCHER: matcher_model,
-        EvaluationRole.MODEL_UNDER_TEST: model,
-        EvaluationRole.LLM_MATCHER: matcher_model,
-    }
-    costs: list[RoleCost] = []
-    for role, label in _ROLE_LABELS:
-        usage = budget.usage_for(role)
-        costs.append(
-            RoleCost(
-                role=role,
-                label=label,
-                model=models_by_role[role],
-                requests=budget.requests_for(role),
-                input_tokens=usage["input_tokens"],
-                cached_input_tokens=usage["cached_input_tokens"],
-                cache_creation_input_tokens=usage["cache_creation_input_tokens"],
-                output_tokens=usage["output_tokens"],
-                estimated_cost_usd=budget.cost_for(role),
-            )
-        )
-    return tuple(costs)
-
-
 def _execute_single_run(
     *,
     run_number: int,
@@ -376,14 +332,13 @@ def _execute_single_run(
     matcher: Matcher,
     budget: BudgetTracker,
     prepared_pages: Sequence[PreparedPage],
-    audits_by_url: dict[str, HumanAudit],
-    programmatic_decisions_by_url: dict[str, dict[str, MatchDecision]],
-) -> tuple[EvaluationRun, bool]:
+    audits_by_url: dict[str, tuple[HumanFinding, ...]],
+    unique_findings: dict[str, HumanFinding],
+    prog_caught_ids: set[str],
+) -> tuple[EvaluationRun, dict[str, tuple[MatchDecision, ...]] | None, bool]:
     """Execute one full model-under-test and LLM-matcher pass across all target pages."""
     llm_cost_before = budget.cost_for(EvaluationRole.MODEL_UNDER_TEST)
-    matcher_cost_before = budget.cost_for(EvaluationRole.LLM_MATCHER)
     llm_decisions_by_url: dict[str, dict[str, MatchDecision]] = {}
-    run_id = f"run-{run_number}"
 
     try:
         for page in prepared_pages:
@@ -400,25 +355,22 @@ def _execute_single_run(
                         f"Model request failed on {page.page_url} ({prompt_name}): "
                         f"{result.get('error') or 'unknown error'}"
                     )
-                normalized = normalize_prompt_response(
-                    prompt_name,
-                    str(result.get("response") or ""),
-                    run_id=run_id,
-                    model=model,
-                    page_url=page.page_url,
-                )
-                if normalized.parse_status == "malformed":
-                    raise RuntimeError(
-                        f"Unparseable model response on {page.page_url} ({prompt_name}): "
-                        f"{normalized.error or 'malformed response'}"
+                try:
+                    page_findings.extend(
+                        normalize_prompt_response(
+                            prompt_name, str(result.get("response") or "")
+                        )
                     )
-                page_findings.extend(normalized.findings)
+                except ValueError as err:
+                    raise RuntimeError(
+                        f"Unparseable model response on {page.page_url} ({prompt_name}): {err}"
+                    ) from err
 
             llm_decisions_by_url[page.page_url] = matcher.match_page(
                 role=EvaluationRole.LLM_MATCHER,
                 source="llm",
                 page_url=page.page_url,
-                human_findings=audits_by_url[page.page_url].human_findings,
+                human_findings=audits_by_url[page.page_url],
                 candidate_findings=page_findings,
                 page_evidence=page.page_evidence,
             )
@@ -429,33 +381,28 @@ def _execute_single_run(
                 complete=False,
                 incomplete_reason=str(exc),
                 score=None,
-                findings=(),
                 llm_cost_usd=budget.cost_for(EvaluationRole.MODEL_UNDER_TEST)
                 - llm_cost_before,
-                llm_matcher_cost_usd=budget.cost_for(EvaluationRole.LLM_MATCHER)
-                - matcher_cost_before,
             ),
+            None,
             isinstance(exc, CostLimitReached),
         )
 
-    score, findings = score_run(
-        page_urls=[page.page_url for page in prepared_pages],
-        audits_by_url=audits_by_url,
-        programmatic_decisions_by_url=programmatic_decisions_by_url,
-        llm_decisions_by_url=llm_decisions_by_url,
+    page_urls = [page.page_url for page in prepared_pages]
+    llm_matches_by_id = _collect_matches_by_id(
+        page_urls, audits_by_url, llm_decisions_by_url
     )
+    score = _score_run(unique_findings, prog_caught_ids, llm_matches_by_id)
     return (
         EvaluationRun(
             run_number=run_number,
             complete=True,
             incomplete_reason=None,
             score=score,
-            findings=findings,
             llm_cost_usd=budget.cost_for(EvaluationRole.MODEL_UNDER_TEST)
             - llm_cost_before,
-            llm_matcher_cost_usd=budget.cost_for(EvaluationRole.LLM_MATCHER)
-            - matcher_cost_before,
         ),
+        llm_matches_by_id,
         False,
     )
 
@@ -486,6 +433,8 @@ def run_evaluation(
     max_cost_usd: Decimal,
     output_root: Path,
     schedule: PriceSchedule | None = None,
+    preloaded_snapshots: dict[str, Path] | None = None,
+    preloaded_audits: dict[str, tuple[HumanFinding, ...]] | None = None,
 ) -> tuple[EvaluationReport, Path]:
     """Execute an automated evaluation series and write ONLY report.html."""
     if runs < 1:
@@ -496,15 +445,22 @@ def run_evaluation(
         raise ValueError(f"Unsupported matcher model preset: {matcher_model!r}")
 
     price_schedule = schedule or PriceSchedule.load(DEFAULT_SCHEDULE)
-    # Validate pricing exists for both models before spending anything.
     price_schedule.model_rates(model)
     price_schedule.model_rates(matcher_model)
 
-    all_page_html_by_url = load_snapshots(snapshots_path)
-    selected_urls = select_target_urls(tuple(all_page_html_by_url.keys()), urls)
-    page_html_by_url = {url: all_page_html_by_url[url] for url in selected_urls}
+    all_snapshots = (
+        preloaded_snapshots
+        if preloaded_snapshots is not None
+        else load_snapshots(snapshots_path)
+    )
+    selected_urls = select_target_urls(tuple(all_snapshots.keys()), urls)
+    page_html_by_url = {url: all_snapshots[url] for url in selected_urls}
     snapshots_dir = snapshots_path if snapshots_path.is_dir() else snapshots_path.parent
-    audits_by_url = import_all_human_findings(human_audit_path)
+    audits_by_url = (
+        preloaded_audits
+        if preloaded_audits is not None
+        else load_human_findings(human_audit_path)
+    )
 
     missing_urls = [url for url in page_html_by_url if url not in audits_by_url]
     if missing_urls:
@@ -512,29 +468,36 @@ def run_evaluation(
             "Snapshot URLs not found in human audit: " + ", ".join(missing_urls)
         )
 
-    model_api_key = api_key_for(model)
-    matcher_api_key = api_key_for(matcher_model)
-
     budget = BudgetTracker(price_schedule, max_cost_usd)
-    matcher = Matcher(model=matcher_model, api_key=matcher_api_key, budget=budget)
+    matcher = Matcher(
+        model=matcher_model, api_key=api_key_for(matcher_model), budget=budget
+    )
     model_client = LLMRequestClient(
-        api_key=model_api_key,
+        api_key=api_key_for(model),
         request_config=MODEL_PRESETS[model],
         max_retries=0,
     )
 
-    reused_urls: list[str] = []
-    built_urls: list[str] = []
+    unique_findings: dict[str, HumanFinding] = {}
+    for url in selected_urls:
+        for hf in audits_by_url[url]:
+            unique_findings.setdefault(hf.human_finding_id, hf)
+
+    prepared_pages = tuple(
+        prepare_page_inputs(url, html_path)
+        for url, html_path in page_html_by_url.items()
+    )
+
     run_results: list[EvaluationRun] = []
+    prog_matches_by_id: dict[str, tuple[MatchDecision, ...]] = {}
+    llm_matches_per_run: list[tuple[int, dict[str, tuple[MatchDecision, ...]]]] = []
 
     try:
-        programmatic_decisions_by_url, reused_urls, built_urls = (
-            resolve_programmatic_matches(
-                snapshots_dir=snapshots_dir,
-                page_html_by_url=page_html_by_url,
-                audits_by_url=audits_by_url,
-                matcher=matcher,
-            )
+        prog_decisions_by_url = _resolve_programmatic_matches(
+            snapshots_dir=snapshots_dir,
+            prepared_pages=prepared_pages,
+            audits_by_url=audits_by_url,
+            matcher=matcher,
         )
     except (CostLimitReached, MatcherFailure) as exc:
         run_results.append(
@@ -543,18 +506,20 @@ def run_evaluation(
                 complete=False,
                 incomplete_reason=str(exc),
                 score=None,
-                findings=(),
                 llm_cost_usd=Decimal(0),
-                llm_matcher_cost_usd=Decimal(0),
             )
         )
     else:
-        prepared_pages = tuple(
-            prepare_page_inputs(url, html_path)
-            for url, html_path in page_html_by_url.items()
+        prog_matches_by_id = _collect_matches_by_id(
+            selected_urls, audits_by_url, prog_decisions_by_url
         )
+        prog_caught_ids = {
+            hid
+            for hid, matches in prog_matches_by_id.items()
+            if any(m.matched for m in matches)
+        }
         for run_number in range(1, runs + 1):
-            run_outcome, stopped_by_budget = _execute_single_run(
+            run_outcome, llm_matches, stopped_by_budget = _execute_single_run(
                 run_number=run_number,
                 model=model,
                 model_client=model_client,
@@ -562,31 +527,42 @@ def run_evaluation(
                 budget=budget,
                 prepared_pages=prepared_pages,
                 audits_by_url=audits_by_url,
-                programmatic_decisions_by_url=programmatic_decisions_by_url,
+                unique_findings=unique_findings,
+                prog_caught_ids=prog_caught_ids,
             )
             run_results.append(run_outcome)
+            if llm_matches is not None:
+                llm_matches_per_run.append((run_number, llm_matches))
             if stopped_by_budget:
                 break
 
     now = datetime.now(UTC)
     eval_dir = _create_evaluation_dir(output_root, model, now)
-    series_summary = summarize_series(run_results)
     report = EvaluationReport(
         generated_at=now.isoformat(timespec="seconds"),
         model=model,
         matcher_model=matcher_model,
         human_audit_filename=human_audit_path.name,
-        snapshots_dir=str(snapshots_dir.resolve()),
-        page_urls=tuple(page_html_by_url.keys()),
+        page_urls=selected_urls,
         requested_runs=runs,
         max_cost_usd=max_cost_usd,
         pricing_version=price_schedule.version,
         runs=tuple(run_results),
-        role_costs=_build_role_costs(budget, model=model, matcher_model=matcher_model),
+        role_costs=budget.role_costs(
+            (
+                (
+                    EvaluationRole.PROGRAMMATIC_MATCHER,
+                    "Programmatic Matcher",
+                    matcher_model,
+                ),
+                (EvaluationRole.MODEL_UNDER_TEST, "Model Under Test", model),
+                (EvaluationRole.LLM_MATCHER, "LLM Matcher", matcher_model),
+            )
+        ),
         total_cost_usd=budget.total_cost,
-        programmatic_cache_reused_urls=tuple(reused_urls),
-        programmatic_cache_built_urls=tuple(built_urls),
-        series_summary=series_summary,
+        series_summary=_summarize_series(
+            run_results, unique_findings, prog_matches_by_id, llm_matches_per_run
+        ),
     )
     report_path = write_report(report, eval_dir)
     return report, report_path

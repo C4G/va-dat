@@ -1,63 +1,34 @@
-(function () {
-  var printBtn = document.getElementById("print-report");
-  if (printBtn) {
-    printBtn.addEventListener("click", function () {
-      window.print();
-    });
-  }
-
-  var toggleBtn = document.getElementById("toggle-all-findings");
-  function getDisclosures() {
-    return Array.prototype.slice.call(
-      document.querySelectorAll("details.finding-disclosure")
-    );
-  }
-
-  function syncToggleLabel() {
+(() => {
+  const disclosures = () => [...document.querySelectorAll("details.finding-disclosure")];
+  const toggleBtn = document.getElementById("toggle-all-findings");
+  const syncToggle = () => {
     if (!toggleBtn) return;
-    var items = getDisclosures();
-    var allOpen =
-      items.length > 0 &&
-      items.every(function (el) {
-        return el.open;
-      });
+    const items = disclosures();
+    const allOpen = items.length > 0 && items.every((el) => el.open);
     toggleBtn.textContent = allOpen ? "Collapse all" : "Expand all";
-    toggleBtn.setAttribute("aria-pressed", allOpen ? "true" : "false");
-  }
+    toggleBtn.setAttribute("aria-pressed", String(allOpen));
+  };
 
+  document.getElementById("print-report")?.addEventListener("click", () => window.print());
   if (toggleBtn) {
-    toggleBtn.addEventListener("click", function () {
-      var items = getDisclosures();
-      var shouldOpen = !items.every(function (el) {
-        return el.open;
-      });
-      items.forEach(function (el) {
-        el.open = shouldOpen;
-      });
-      syncToggleLabel();
+    toggleBtn.addEventListener("click", () => {
+      const items = disclosures();
+      const shouldOpen = !items.every((el) => el.open);
+      items.forEach((el) => (el.open = shouldOpen));
+      syncToggle();
     });
-    getDisclosures().forEach(function (el) {
-      el.addEventListener("toggle", syncToggleLabel);
-    });
-    syncToggleLabel();
+    disclosures().forEach((el) => el.addEventListener("toggle", syncToggle));
+    syncToggle();
   }
 
-  var openedForPrint = [];
-  window.addEventListener("beforeprint", function () {
-    openedForPrint = [];
-    getDisclosures().forEach(function (el) {
-      if (!el.open) {
-        el.open = true;
-        openedForPrint.push(el);
-      }
-    });
+  let openedForPrint = [];
+  window.addEventListener("beforeprint", () => {
+    openedForPrint = disclosures().filter((el) => !el.open);
+    openedForPrint.forEach((el) => (el.open = true));
   });
-
-  window.addEventListener("afterprint", function () {
-    openedForPrint.forEach(function (el) {
-      el.open = false;
-    });
+  window.addEventListener("afterprint", () => {
+    openedForPrint.forEach((el) => (el.open = false));
     openedForPrint = [];
-    syncToggleLabel();
+    syncToggle();
   });
 })();
