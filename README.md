@@ -74,9 +74,12 @@ HTML file (e.g. 1.9 MB)
 │   │
 │   └── docs/pipeline.md                         # Pipeline architecture documentation
 │
-├── vision_aid/ingestion/
-│   ├── file_crawler.py                         # fetch_page / fetch_pages_nested (used by the server)
-│   └── pull_html.py                            # Standalone HTML download helper
+├── vision_aid/
+│   ├── evaluation/                             # Automated model evaluator (`visionaid-evaluate`)
+│   │   └── README.md                           #   Full evaluator guide, flags, and scoring definitions
+│   └── ingestion/
+│       ├── file_crawler.py                     # fetch_page / fetch_pages_nested (used by the server)
+│       └── pull_html.py                        # Standalone HTML download helper
 │
 ├── Dockerfile                                  # Multi-stage uv build → runtime image
 ├── docker-compose.yml                          # Local run (Coolify deploys the image directly)
@@ -375,6 +378,26 @@ For visionaid.org homepage (using Claude Sonnet):
 | Element-specific pipeline | ~18,000 | ~$0.32 |
 
 The pipeline skips prompts with empty payloads (e.g., no forms on the page = no form prompts), so actual cost varies by page content.
+
+## Model Evaluation Quick Start
+
+Benchmark LLM models against a human audit workbook on frozen HTML snapshots using `visionaid-evaluate` (requires provider API keys in `.env` for both the model under test and the default `gpt-6-luna` matcher):
+
+```bash
+# 1. Capture frozen HTML snapshots for every URL in the workbook's URL list tab
+uv run visionaid-evaluate capture \
+  --output-dir .model-evaluation/snapshots-baseline
+
+# 2. Run automated evaluation (defaults: --model claude-haiku-5-5, --matcher-model gpt-6-luna, -n 1)
+uv run visionaid-evaluate run \
+  --snapshots .model-evaluation/snapshots-baseline \
+  --model claude-haiku-5-5 \
+  --max-cost-usd 2.00
+```
+
+Each run lazily caches programmatic matches per URL in `<snapshots-dir>/programmatic-matches.json` and writes a single self-contained price-to-performance report at `.model-evaluation/YYYYMMDD-HHMMSS-<model>/report.html`.
+
+See the full evaluator guide in [vision_aid/evaluation/README.md](vision_aid/evaluation/README.md) for `--url` subsetting, `-n` multi-run series, inline `--capture --output-dir`, budget guardrails, and scoring definitions.
 
 ## Attribution
 
