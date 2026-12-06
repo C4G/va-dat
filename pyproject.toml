@@ -33,3 +33,6 @@ testpaths = ["tests"]
 
 [tool.setuptools.packages.find]
 include = ["vision_aid*"]
+
+[tool.setuptools.package-data]
+"vision_aid.evaluation" = ["pricing.json", "prompts/*.txt"]

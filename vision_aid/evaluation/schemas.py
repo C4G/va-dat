@@ -1,8 +1,9 @@
-"""Data records for human audit findings."""
+"""Data records for automated model evaluation."""
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from decimal import Decimal
 from typing import Any, Literal
 
 
@@ -31,3 +32,124 @@ class HumanAudit:
     def to_dict(self) -> dict[str, Any]:
         """Return the audit as a JSON-compatible dictionary."""
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class ToolFinding:
+    """One normalized accessibility finding from programmatic checks or an LLM prompt."""
+
+    finding_id: str
+    source: Literal["programmatic", "llm"]
+    run_id: str
+    model: str | None
+    prompt: str
+    checklist: str
+    page_url: str
+    problem_family: str
+    problem: str
+    element: str
+    location: str
+    wcag_evidence: tuple[str, ...]
+    raw_source: Any
+    parse_status: str
+    screen_only: bool = False
+
+
+@dataclass(frozen=True)
+class MatchDecision:
+    """One matcher decision linking a HumanFinding to zero or more candidate finding IDs."""
+
+    human_finding_id: str
+    finding_ids: tuple[str, ...]
+    match_reason: str
+    review_notes: str = ""
+
+    @property
+    def matched(self) -> bool:
+        """Return True if at least one candidate finding matched."""
+        return bool(self.finding_ids)
+
+
+@dataclass(frozen=True)
+class RoleCost:
+    """Aggregated token usage and estimated USD cost for one evaluation role."""
+
+    role: str
+    label: str
+    model: str
+    requests: int
+    input_tokens: int
+    cached_input_tokens: int
+    cache_creation_input_tokens: int
+    output_tokens: int
+    estimated_cost_usd: Decimal
+
+
+@dataclass(frozen=True)
+class FindingPageMatch:
+    """A match decision for one human finding on a specific page."""
+
+    page_url: str
+    finding_ids: tuple[str, ...]
+    match_reason: str
+    review_notes: str
+
+
+@dataclass(frozen=True)
+class FindingEvaluation:
+    """Per-human-finding aggregated result across all evaluated pages in a run."""
+
+    finding: HumanFinding
+    programmatic_caught: bool
+    llm_caught: bool
+    overall_caught: bool
+    programmatic_matches: tuple[FindingPageMatch, ...]
+    llm_matches: tuple[FindingPageMatch, ...]
+
+
+@dataclass(frozen=True)
+class RunScore:
+    """Catch-rate metrics for a single completed evaluation run."""
+
+    total_findings: int
+    programmatic_catches: int
+    programmatic_rate: float
+    non_programmatic_findings: int
+    llm_catches_on_non_programmatic: int
+    llm_rate: float | None
+    llm_total_catches: int
+    overall_catches: int
+    overall_rate: float
+
+
+@dataclass(frozen=True)
+class EvaluationRun:
+    """Outcome of a single evaluation run across all target pages."""
+
+    run_number: int
+    complete: bool
+    incomplete_reason: str | None
+    score: RunScore | None
+    findings: tuple[FindingEvaluation, ...]
+    llm_cost_usd: Decimal
+    llm_matcher_cost_usd: Decimal
+
+
+@dataclass(frozen=True)
+class EvaluationReport:
+    """Complete data model passed to the HTML report renderer."""
+
+    generated_at: str
+    model: str
+    matcher_model: str
+    human_audit_filename: str
+    snapshots_dir: str
+    page_urls: tuple[str, ...]
+    requested_runs: int
+    max_cost_usd: Decimal
+    pricing_version: str
+    runs: tuple[EvaluationRun, ...]
+    role_costs: tuple[RoleCost, ...]
+    total_cost_usd: Decimal
+    programmatic_cache_reused_urls: tuple[str, ...]
+    programmatic_cache_built_urls: tuple[str, ...]

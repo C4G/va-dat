@@ -8,10 +8,20 @@ from pathlib import Path
 
 import requests
 
-from vision_aid.evaluation.snapshots import capture_snapshots
+from processing_scripts.llm_client.presets import MODEL_PRESETS
+from vision_aid.evaluation.matcher import DEFAULT_MATCHER_MODEL
+from vision_aid.evaluation.pricing import (
+    DEFAULT_SCHEDULE,
+    PriceSchedule,
+    format_usd,
+    positive_cost,
+)
+from vision_aid.evaluation.runner import DEFAULT_MODEL, run_evaluation
+from vision_aid.evaluation.snapshots import capture_snapshots, load_snapshots
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_HUMAN_AUDIT = PROJECT_ROOT / "Pristine Accessibility Defect Report.xlsx"
+DEFAULT_EVALUATION_ROOT = Path(".model-evaluation")
 
 
 def _add_capture_subcommand(subparsers: argparse._SubParsersAction) -> None:
@@ -34,12 +44,111 @@ def _add_capture_subcommand(subparsers: argparse._SubParsersAction) -> None:
     )
 
 
+def _add_run_subcommand(subparsers: argparse._SubParsersAction) -> None:
+    """Register the `run` subcommand."""
+    available_models = sorted(MODEL_PRESETS)
+    run = subparsers.add_parser(
+        "run",
+        help="run automated model evaluation against captured snapshots",
+    )
+    run.add_argument(
+        "--snapshots",
+        type=Path,
+        required=True,
+        help="path to a snapshots directory or snapshots.json manifest",
+    )
+    run.add_argument(
+        "--human-audit",
+        type=Path,
+        default=DEFAULT_HUMAN_AUDIT,
+        help="path to the human audit Excel workbook",
+    )
+    run.add_argument(
+        "--model",
+        choices=available_models,
+        default=DEFAULT_MODEL,
+        help="model under test (default: %(default)s)",
+    )
+    run.add_argument(
+        "--matcher-model",
+        choices=available_models,
+        default=DEFAULT_MATCHER_MODEL,
+        help="model used for unified matching (default: %(default)s)",
+    )
+    run.add_argument(
+        "--max-cost-usd",
+        type=positive_cost,
+        required=True,
+        help="positive USD cost guardrail shared across all roles",
+    )
+    run.add_argument(
+        "--yes",
+        "--approve-live",
+        action="store_true",
+        dest="yes",
+        help="skip the interactive pre-spend confirmation prompt",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the visionaid-evaluate argument parser."""
     parser = argparse.ArgumentParser(prog="visionaid-evaluate")
     subparsers = parser.add_subparsers(dest="command", required=True)
     _add_capture_subcommand(subparsers)
+    _add_run_subcommand(subparsers)
     return parser
+
+
+def _print_pre_spend_summary(
+    *,
+    model: str,
+    matcher_model: str,
+    run_count: int,
+    page_count: int,
+    schedule: PriceSchedule,
+    max_cost_usd,
+) -> None:
+    print("Evaluation Plan:")
+    print(f"  Model under test: {model} ({schedule.rate_summary(model)})")
+    print(f"  Matcher model:    {matcher_model} ({schedule.rate_summary(matcher_model)})")
+    print(f"  Runs:             {run_count}")
+    print(f"  Pages:            {page_count}")
+    print(f"  Pricing schedule: {schedule.version} ({schedule.price_description})")
+    print(f"  Cost guardrail:   ${format_usd(max_cost_usd)}")
+
+
+def _handle_run(args: argparse.Namespace) -> int:
+    schedule = PriceSchedule.load(DEFAULT_SCHEDULE)
+    page_html_by_url = load_snapshots(args.snapshots)
+    _print_pre_spend_summary(
+        model=args.model,
+        matcher_model=args.matcher_model,
+        run_count=1,
+        page_count=len(page_html_by_url),
+        schedule=schedule,
+        max_cost_usd=args.max_cost_usd,
+    )
+    if not args.yes:
+        try:
+            answer = input("Type 'yes' to proceed with live API calls: ")
+        except EOFError:
+            answer = ""
+        if answer.strip().casefold() != "yes":
+            print("Aborted before making any API requests.")
+            return 1
+
+    report, report_path = run_evaluation(
+        snapshots_path=args.snapshots,
+        human_audit_path=args.human_audit,
+        model=args.model,
+        matcher_model=args.matcher_model,
+        max_cost_usd=args.max_cost_usd,
+        output_root=DEFAULT_EVALUATION_ROOT,
+        schedule=schedule,
+    )
+    print(f"Evaluation report: {report_path}")
+    completed = sum(1 for run in report.runs if run.complete)
+    return 0 if completed == report.requested_runs else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -51,6 +160,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             manifest_path = capture_snapshots(args.human_audit, args.output_dir)
             print(f"Snapshot manifest: {manifest_path}")
             return 0
+        if args.command == "run":
+            return _handle_run(args)
         parser.error(f"Unsupported command: {args.command}")
     except (OSError, ValueError, KeyError, requests.RequestException) as error:
         parser.error(str(error))
