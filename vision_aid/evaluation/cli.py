@@ -9,23 +9,10 @@ from pathlib import Path
 import requests
 
 from processing_scripts.llm_client.presets import MODEL_PRESETS
-from vision_aid.evaluation.inputs import (
-    capture_snapshots,
-    load_human_findings,
-    load_snapshots,
-)
+from vision_aid.evaluation.inputs import capture_snapshots
 from vision_aid.evaluation.matcher import DEFAULT_MATCHER_MODEL
-from vision_aid.evaluation.pricing import (
-    DEFAULT_SCHEDULE,
-    PriceSchedule,
-    format_usd,
-    positive_cost,
-)
-from vision_aid.evaluation.runner import (
-    DEFAULT_MODEL,
-    run_evaluation,
-    select_target_urls,
-)
+from vision_aid.evaluation.pricing import positive_cost
+from vision_aid.evaluation.runner import DEFAULT_MODEL, run_evaluation
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_HUMAN_AUDIT = PROJECT_ROOT / "Pristine Accessibility Defect Report.xlsx"
@@ -133,73 +120,41 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _handle_run(args: argparse.Namespace) -> int:
-    """Validate arguments, confirm spend, and execute the `run` subcommand."""
-    output_dir: Path | None = args.output_dir
-    snapshots_arg: Path | None = args.snapshots
-    preloaded_audits = None
-    preloaded_snapshots = None
+    if args.capture and args.output_dir is None:
+        raise ValueError("--capture requires --output-dir")
+    if not args.capture and args.output_dir is not None:
+        raise ValueError("--output-dir cannot be used with --snapshots")
 
-    if args.capture:
-        if output_dir is None:
-            raise ValueError("--capture requires --output-dir")
-        if output_dir.exists():
-            raise FileExistsError(f"Output directory already exists: {output_dir}")
-        preloaded_audits = load_human_findings(args.human_audit)
-        available_urls = tuple(preloaded_audits.keys())
-    else:
-        if output_dir is not None:
-            raise ValueError("--output-dir cannot be used with --snapshots")
-        if snapshots_arg is None:
-            raise ValueError("--snapshots is required unless --capture is set")
-        preloaded_snapshots = load_snapshots(snapshots_arg)
-        available_urls = tuple(preloaded_snapshots.keys())
-
-    schedule = PriceSchedule.load(DEFAULT_SCHEDULE)
-    selected_urls = select_target_urls(available_urls, args.urls)
-
-    print("Evaluation Plan:")
-    print(f"  Model under test: {args.model} ({schedule.rate_summary(args.model)})")
-    print(
-        f"  Matcher model:    {args.matcher_model} ({schedule.rate_summary(args.matcher_model)})"
-    )
-    print(f"  Runs:             {args.runs}")
-    print(f"  Pages:            {len(selected_urls)}")
-    print(f"  Pricing schedule: {schedule.version} ({schedule.price_description})")
-    print(f"  Cost guardrail:   ${format_usd(args.max_cost_usd)}")
-
-    if not args.yes:
+    def confirm(plan: str) -> bool:
+        print(plan)
+        if args.yes:
+            return True
         try:
             answer = input("Type 'yes' to proceed with live API calls: ")
         except EOFError:
             answer = ""
         if answer.strip().casefold() != "yes":
             print("Aborted before making any API requests.")
-            return 1
+            return False
+        return True
 
-    if args.capture:
-        assert output_dir is not None
-        capture_snapshots(args.human_audit, output_dir, urls=available_urls)
-        snapshots_path = output_dir
-    else:
-        assert snapshots_arg is not None
-        snapshots_path = snapshots_arg
-
-    report, report_path = run_evaluation(
-        snapshots_path=snapshots_path,
+    outcome = run_evaluation(
+        snapshots_path=None if args.capture else args.snapshots,
+        capture_dir=args.output_dir if args.capture else None,
         human_audit_path=args.human_audit,
         model=args.model,
         matcher_model=args.matcher_model,
         runs=args.runs,
-        urls=selected_urls,
+        urls=args.urls,
         max_cost_usd=args.max_cost_usd,
         output_root=DEFAULT_EVALUATION_ROOT,
-        schedule=schedule,
-        preloaded_snapshots=preloaded_snapshots,
-        preloaded_audits=preloaded_audits,
+        confirm=confirm,
     )
+    if outcome is None:
+        return 1
+    completed_all, report_path = outcome
     print(f"Evaluation report: {report_path}")
-    completed = sum(1 for run in report.runs if run.complete)
-    return 0 if completed == report.requested_runs else 1
+    return 0 if completed_all else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:

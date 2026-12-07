@@ -1,4 +1,4 @@
-"""Turn raw LLM responses and programmatic checker output into ToolFindings."""
+"""Turn raw LLM responses and programmatic checker output into matcher candidate dicts."""
 
 from __future__ import annotations
 
@@ -8,10 +8,35 @@ from typing import Any
 
 from entry_points.generate_report import NORMALIZERS, ReportRow, safe_parse_json
 from processing_scripts.llm.registry import PROMPT_REGISTRY, PromptSpec
-from vision_aid.evaluation.schemas import ToolFinding
 
 _PROMPTS = {item.name: item for item in PROMPT_REGISTRY if not item.is_summary}
 _SCREEN_ONLY_ELEMENT_KEYS = ("field_id", "src", "legend", "placeholder")
+_RAW_EXTRA_FIELDS = ("location_hint", "recommended_fix")
+
+
+def _candidate(
+    *,
+    finding_id: str,
+    prompt: str,
+    problem: str,
+    element: str,
+    location: str,
+    wcag_evidence: Sequence[str],
+    raw_source: Any,
+) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "finding_id": finding_id,
+        "prompt": prompt,
+        "problem": problem,
+        "element": element,
+        "location": location,
+        "wcag_evidence": list(wcag_evidence),
+    }
+    if isinstance(raw_source, dict):
+        for key in _RAW_EXTRA_FIELDS:
+            if raw_source.get(key):
+                data[key] = raw_source[key]
+    return data
 
 
 def _issue_list(item: dict[str, Any], key: str) -> list[Any]:
@@ -94,8 +119,8 @@ def _screen_only_findings(
 
 def normalize_prompt_response(
     prompt_name: str, raw_response: str
-) -> tuple[ToolFinding, ...]:
-    """Normalize one LLM response into ToolFindings, raising ValueError if malformed."""
+) -> tuple[dict[str, Any], ...]:
+    """Normalize one LLM response into candidate dicts, raising ValueError if malformed."""
     spec = _PROMPTS.get(prompt_name)
     if spec is None:
         raise ValueError(f"No evaluation normalizer exists for {prompt_name!r}.")
@@ -114,15 +139,14 @@ def normalize_prompt_response(
     except Exception as error:
         raise ValueError(str(error) or type(error).__name__) from error
 
-    wcag = tuple(spec.wcag_criteria)
     return tuple(
-        ToolFinding(
+        _candidate(
             finding_id=f"llm-{prompt_name}-{index}",
             prompt=prompt_name,
             problem=problem,
             element=element,
             location=location,
-            wcag_evidence=wcag,
+            wcag_evidence=spec.wcag_criteria,
             raw_source=source,
         )
         for index, (source, problem, element, location) in enumerate(sources, start=1)
@@ -131,10 +155,10 @@ def normalize_prompt_response(
 
 def normalize_programmatic_findings(
     raw_findings: Sequence[dict[str, Any]],
-) -> tuple[ToolFinding, ...]:
-    """Turn raw programmatic checker output into ToolFindings."""
+) -> tuple[dict[str, Any], ...]:
+    """Turn raw programmatic checker output into candidate dicts."""
     return tuple(
-        ToolFinding(
+        _candidate(
             finding_id=f"programmatic-{rule}-{index}",
             prompt=rule,
             problem=str(item.get("description") or item.get("rule_name") or rule),

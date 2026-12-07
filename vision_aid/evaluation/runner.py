@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import statistics
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -22,7 +22,6 @@ from processing_scripts.llm.registry import PROMPT_REGISTRY
 from processing_scripts.llm.slicers import get_slicer, is_empty_slice
 from processing_scripts.llm.templates import fill_template
 from processing_scripts.llm_client.presets import MODEL_PRESETS
-from processing_scripts.llm_client.request import LLMRequestClient
 from processing_scripts.llm_preprocessing.forms_checklist_02 import (
     extract as cl02_extract,
 )
@@ -35,32 +34,24 @@ from processing_scripts.llm_preprocessing.semantic_checklist_01 import (
 from processing_scripts.programmatic.forms_checklist_02 import audit_forms
 from processing_scripts.programmatic.nontext_checklist_03 import audit_nontext
 from processing_scripts.programmatic.semantic_checklist_01 import audit_html_file
-from vision_aid.evaluation.inputs import load_human_findings, load_snapshots
-from vision_aid.evaluation.matcher import DEFAULT_MATCHER_MODEL, Matcher, MatcherFailure
+from vision_aid.evaluation.inputs import (
+    HumanFinding,
+    capture_snapshots,
+    load_human_findings,
+    load_snapshots,
+)
+from vision_aid.evaluation.matcher import (
+    DEFAULT_MATCHER_MODEL,
+    MatchDecision,
+    MatcherFailure,
+    match_page,
+)
 from vision_aid.evaluation.normalization import (
     normalize_programmatic_findings,
     normalize_prompt_response,
 )
-from vision_aid.evaluation.pricing import (
-    DEFAULT_SCHEDULE,
-    BudgetTracker,
-    CostLimitReached,
-    PriceSchedule,
-    api_key_for,
-)
-from vision_aid.evaluation.reporting import write_report
-from vision_aid.evaluation.schemas import (
-    EvaluationReport,
-    EvaluationRole,
-    EvaluationRun,
-    FindingSeriesSummary,
-    HumanFinding,
-    MatchDecision,
-    RateStats,
-    RunScore,
-    SeriesSummary,
-    ToolFinding,
-)
+from vision_aid.evaluation.pricing import BudgetTracker, CostLimitReached, format_usd
+from vision_aid.evaluation.report import write_report
 
 DEFAULT_MODEL = "claude-haiku-5-5"
 PROGRAMMATIC_CACHE_FILENAME = "programmatic-matches.json"
@@ -73,7 +64,7 @@ class PreparedPage:
     page_url: str
     prompts: tuple[tuple[str, str], ...]
     page_evidence: dict[str, Any]
-    programmatic_findings: tuple[ToolFinding, ...]
+    programmatic_findings: tuple[dict[str, Any], ...]
 
 
 def prepare_page_inputs(page_url: str, html_path: Path) -> PreparedPage:
@@ -124,7 +115,8 @@ def _resolve_programmatic_matches(
     snapshots_dir: Path,
     prepared_pages: Sequence[PreparedPage],
     audits_by_url: dict[str, tuple[HumanFinding, ...]],
-    matcher: Matcher,
+    budget: BudgetTracker,
+    matcher_model: str,
 ) -> dict[str, dict[str, MatchDecision]]:
     """Load cached programmatic matches per URL and populate missing URLs lazily."""
     cache_path = snapshots_dir / PROGRAMMATIC_CACHE_FILENAME
@@ -154,15 +146,17 @@ def _resolve_programmatic_matches(
             }
             continue
 
-        decisions = matcher.match_page(
-            role=EvaluationRole.PROGRAMMATIC_MATCHER,
+        decisions = match_page(
+            budget=budget,
+            model=matcher_model,
+            role="programmatic_matcher",
             source="programmatic",
             page_url=page.page_url,
             human_findings=audits_by_url[page.page_url],
             candidate_findings=page.programmatic_findings,
         )
         pages_cache[page.page_url] = {
-            "matcher_model": matcher.model,
+            "matcher_model": matcher_model,
             "decisions": {
                 hid: {
                     "finding_ids": list(dec.finding_ids),
@@ -203,7 +197,7 @@ def _score_run(
     unique_findings: dict[str, HumanFinding],
     prog_caught_ids: set[str],
     llm_matches_by_id: dict[str, tuple[MatchDecision, ...]],
-) -> RunScore:
+) -> dict[str, Any]:
     """Compute Programmatic, LLM, and Overall catch rates for one completed run."""
     total = len(unique_findings)
     prog_catches = len(prog_caught_ids)
@@ -219,57 +213,57 @@ def _score_run(
         if prog_caught or llm_caught:
             overall_catches += 1
 
-    return RunScore(
-        total_findings=total,
-        programmatic_catches=prog_catches,
-        non_programmatic_findings=non_prog,
-        llm_catches_on_non_programmatic=llm_on_non_prog,
-        llm_rate=(llm_on_non_prog / non_prog) if non_prog else None,
-        overall_catches=overall_catches,
-        overall_rate=(overall_catches / total) if total else 0.0,
-    )
+    return {
+        "total_findings": total,
+        "programmatic_catches": prog_catches,
+        "non_programmatic_findings": non_prog,
+        "llm_catches_on_non_programmatic": llm_on_non_prog,
+        "llm_rate": (llm_on_non_prog / non_prog) if non_prog else None,
+        "overall_catches": overall_catches,
+        "overall_rate": (overall_catches / total) if total else 0.0,
+    }
 
 
-def _compute_rate_stats(values: Sequence[float]) -> RateStats | None:
+def _rate_stats(values: Sequence[float]) -> dict[str, Any] | None:
     if not values:
         return None
-    return RateStats(
-        mean=statistics.mean(values),
-        min=min(values),
-        max=max(values),
-        stdev=statistics.stdev(values) if len(values) >= 2 else None,
-        sample_size=len(values),
-    )
+    return {
+        "mean": statistics.mean(values),
+        "min": min(values),
+        "max": max(values),
+        "stdev": statistics.stdev(values) if len(values) >= 2 else None,
+        "sample_size": len(values),
+    }
 
 
 def _summarize_series(
-    runs: Sequence[EvaluationRun],
+    runs: Sequence[dict[str, Any]],
     unique_findings: dict[str, HumanFinding],
     prog_matches_by_id: dict[str, tuple[MatchDecision, ...]],
     llm_matches_per_run: Sequence[tuple[int, dict[str, tuple[MatchDecision, ...]]]],
-) -> SeriesSummary:
+) -> dict[str, Any]:
     """Aggregate multi-run statistics and per-finding catch frequencies."""
-    completed = [r for r in runs if r.complete and r.score is not None]
+    completed = [r for r in runs if r["complete"] and r["score"] is not None]
     if not completed:
-        return SeriesSummary(
-            completed_runs=0,
-            llm_rate_stats=None,
-            overall_rate_stats=None,
-            mean_llm_cost_usd=Decimal(0),
-            finding_summaries=(),
-        )
+        return {
+            "completed_runs": 0,
+            "llm_rate_stats": None,
+            "overall_rate_stats": None,
+            "mean_llm_cost_usd": Decimal(0),
+            "finding_summaries": (),
+        }
 
     llm_rates = [
-        r.score.llm_rate
+        r["score"]["llm_rate"]
         for r in completed
-        if r.score is not None and r.score.llm_rate is not None
+        if r["score"]["llm_rate"] is not None
     ]
-    overall_rates = [r.score.overall_rate for r in completed if r.score is not None]
-    mean_llm_cost = sum((r.llm_cost_usd for r in completed), Decimal(0)) / Decimal(
+    overall_rates = [r["score"]["overall_rate"] for r in completed]
+    mean_llm_cost = sum((r["llm_cost_usd"] for r in completed), Decimal(0)) / Decimal(
         len(completed)
     )
 
-    finding_summaries: list[FindingSeriesSummary] = []
+    finding_summaries = []
     for hid, hf in unique_findings.items():
         prog_matches = prog_matches_by_id.get(hid, ())
         prog_caught = any(m.matched for m in prog_matches)
@@ -286,24 +280,23 @@ def _summarize_series(
             if matches:
                 by_run.append((run_num, matches))
         finding_summaries.append(
-            FindingSeriesSummary(
-                finding=hf,
-                programmatic_caught=prog_caught,
-                programmatic_matches=prog_matches,
-                completed_runs=len(completed),
-                llm_catch_count=llm_count,
-                overall_catch_count=overall_count,
-                llm_matches_by_run=tuple(by_run),
-            )
+            {
+                "finding": hf,
+                "programmatic_caught": prog_caught,
+                "programmatic_matches": prog_matches,
+                "llm_catch_count": llm_count,
+                "overall_catch_count": overall_count,
+                "llm_matches_by_run": tuple(by_run),
+            }
         )
 
-    return SeriesSummary(
-        completed_runs=len(completed),
-        llm_rate_stats=_compute_rate_stats(llm_rates),
-        overall_rate_stats=_compute_rate_stats(overall_rates),
-        mean_llm_cost_usd=mean_llm_cost,
-        finding_summaries=tuple(finding_summaries),
-    )
+    return {
+        "completed_runs": len(completed),
+        "llm_rate_stats": _rate_stats(llm_rates),
+        "overall_rate_stats": _rate_stats(overall_rates),
+        "mean_llm_cost_usd": mean_llm_cost,
+        "finding_summaries": tuple(finding_summaries),
+    }
 
 
 def _create_evaluation_dir(output_root: Path, model: str, now: datetime) -> Path:
@@ -322,26 +315,24 @@ def _execute_single_run(
     *,
     run_number: int,
     model: str,
-    model_client: LLMRequestClient,
-    matcher: Matcher,
+    matcher_model: str,
     budget: BudgetTracker,
     prepared_pages: Sequence[PreparedPage],
     audits_by_url: dict[str, tuple[HumanFinding, ...]],
     unique_findings: dict[str, HumanFinding],
     prog_caught_ids: set[str],
-) -> tuple[EvaluationRun, dict[str, tuple[MatchDecision, ...]] | None, bool]:
+) -> tuple[dict[str, Any], dict[str, tuple[MatchDecision, ...]] | None, bool]:
     """Execute one full model-under-test and LLM-matcher pass across all target pages."""
-    llm_cost_before = budget.cost_for(EvaluationRole.MODEL_UNDER_TEST)
+    llm_cost_before = budget.cost_for("model_under_test")
     llm_decisions_by_url: dict[str, dict[str, MatchDecision]] = {}
 
     try:
         for page in prepared_pages:
-            page_findings: list[ToolFinding] = []
+            page_findings: list[dict[str, Any]] = []
             for prompt_name, prompt_text in page.prompts:
-                result = budget.call_client(
-                    role=EvaluationRole.MODEL_UNDER_TEST,
+                result = budget.call(
+                    role="model_under_test",
                     model=model,
-                    client=model_client,
                     prompt=prompt_text,
                 )
                 if not result.get("success"):
@@ -360,8 +351,10 @@ def _execute_single_run(
                         f"Unparseable model response on {page.page_url} ({prompt_name}): {err}"
                     ) from err
 
-            llm_decisions_by_url[page.page_url] = matcher.match_page(
-                role=EvaluationRole.LLM_MATCHER,
+            llm_decisions_by_url[page.page_url] = match_page(
+                budget=budget,
+                model=matcher_model,
+                role="llm_matcher",
                 source="llm",
                 page_url=page.page_url,
                 human_findings=audits_by_url[page.page_url],
@@ -370,14 +363,13 @@ def _execute_single_run(
             )
     except (CostLimitReached, MatcherFailure, RuntimeError) as exc:
         return (
-            EvaluationRun(
-                run_number=run_number,
-                complete=False,
-                incomplete_reason=str(exc),
-                score=None,
-                llm_cost_usd=budget.cost_for(EvaluationRole.MODEL_UNDER_TEST)
-                - llm_cost_before,
-            ),
+            {
+                "run_number": run_number,
+                "complete": False,
+                "incomplete_reason": str(exc),
+                "score": None,
+                "llm_cost_usd": budget.cost_for("model_under_test") - llm_cost_before,
+            },
             None,
             isinstance(exc, CostLimitReached),
         )
@@ -388,24 +380,22 @@ def _execute_single_run(
     )
     score = _score_run(unique_findings, prog_caught_ids, llm_matches_by_id)
     return (
-        EvaluationRun(
-            run_number=run_number,
-            complete=True,
-            incomplete_reason=None,
-            score=score,
-            llm_cost_usd=budget.cost_for(EvaluationRole.MODEL_UNDER_TEST)
-            - llm_cost_before,
-        ),
+        {
+            "run_number": run_number,
+            "complete": True,
+            "incomplete_reason": None,
+            "score": score,
+            "llm_cost_usd": budget.cost_for("model_under_test") - llm_cost_before,
+        },
         llm_matches_by_id,
         False,
     )
 
 
-def select_target_urls(
+def _select_target_urls(
     available_urls: Sequence[str],
     requested_urls: Sequence[str] | None,
 ) -> tuple[str, ...]:
-    """Validate and select target URLs, rejecting any unknown --url before spending."""
     if not requested_urls:
         return tuple(available_urls)
     available_set = set(available_urls)
@@ -418,7 +408,8 @@ def select_target_urls(
 
 def run_evaluation(
     *,
-    snapshots_path: Path,
+    snapshots_path: Path | None = None,
+    capture_dir: Path | None = None,
     human_audit_path: Path,
     model: str = DEFAULT_MODEL,
     matcher_model: str = DEFAULT_MATCHER_MODEL,
@@ -426,51 +417,66 @@ def run_evaluation(
     urls: Sequence[str] | None = None,
     max_cost_usd: Decimal,
     output_root: Path,
-    schedule: PriceSchedule | None = None,
-    preloaded_snapshots: dict[str, Path] | None = None,
-    preloaded_audits: dict[str, tuple[HumanFinding, ...]] | None = None,
-) -> tuple[EvaluationReport, Path]:
-    """Execute an automated evaluation series and write ONLY report.html."""
+    confirm: Callable[[str], bool] | None = None,
+) -> tuple[bool, Path] | None:
+    """Validate, optionally capture, execute an evaluation series, and write report.html."""
     if runs < 1:
         raise ValueError("Run count must be an integer >= 1")
+    if (snapshots_path is None) == (capture_dir is None):
+        raise ValueError("Provide exactly one of --snapshots or --capture/--output-dir")
     if model not in MODEL_PRESETS:
         raise ValueError(f"Unsupported model preset: {model!r}")
     if matcher_model not in MODEL_PRESETS:
         raise ValueError(f"Unsupported matcher model preset: {matcher_model!r}")
 
-    price_schedule = schedule or PriceSchedule.load(DEFAULT_SCHEDULE)
-    price_schedule.model_rates(model)
-    price_schedule.model_rates(matcher_model)
+    budget = BudgetTracker(max_cost_usd)
+    model_rates = budget.rate_summary(model)
+    matcher_rates = budget.rate_summary(matcher_model)
 
-    all_snapshots = (
-        preloaded_snapshots
-        if preloaded_snapshots is not None
-        else load_snapshots(snapshots_path)
-    )
-    selected_urls = select_target_urls(tuple(all_snapshots.keys()), urls)
-    page_html_by_url = {url: all_snapshots[url] for url in selected_urls}
-    snapshots_dir = snapshots_path if snapshots_path.is_dir() else snapshots_path.parent
-    audits_by_url = (
-        preloaded_audits
-        if preloaded_audits is not None
-        else load_human_findings(human_audit_path)
-    )
+    audits_by_url = load_human_findings(human_audit_path)
+    all_snapshots: dict[str, Path] | None = None
+    if capture_dir is not None:
+        if capture_dir.exists():
+            raise FileExistsError(f"Output directory already exists: {capture_dir}")
+        available_urls = tuple(audits_by_url)
+    else:
+        assert snapshots_path is not None
+        all_snapshots = load_snapshots(snapshots_path)
+        available_urls = tuple(all_snapshots)
 
-    missing_urls = [url for url in page_html_by_url if url not in audits_by_url]
+    selected_urls = _select_target_urls(available_urls, urls)
+    missing_urls = [url for url in selected_urls if url not in audits_by_url]
     if missing_urls:
         raise ValueError(
             "Snapshot URLs not found in human audit: " + ", ".join(missing_urls)
         )
 
-    budget = BudgetTracker(price_schedule, max_cost_usd)
-    matcher = Matcher(
-        model=matcher_model, api_key=api_key_for(matcher_model), budget=budget
+    plan = "\n".join(
+        (
+            "Evaluation Plan:",
+            f"  Model under test: {model} ({model_rates})",
+            f"  Matcher model:    {matcher_model} ({matcher_rates})",
+            f"  Runs:             {runs}",
+            f"  Pages:            {len(selected_urls)}",
+            f"  Pricing schedule: {budget.pricing_version} ({budget.price_description})",
+            f"  Cost guardrail:   ${format_usd(max_cost_usd)}",
+        )
     )
-    model_client = LLMRequestClient(
-        api_key=api_key_for(model),
-        request_config=MODEL_PRESETS[model],
-        max_retries=0,
-    )
+    if confirm is not None and not confirm(plan):
+        return None
+
+    if capture_dir is not None:
+        capture_snapshots(human_audit_path, capture_dir, urls=available_urls)
+        all_snapshots = load_snapshots(capture_dir)
+        snapshots_dir = capture_dir
+    else:
+        assert snapshots_path is not None and all_snapshots is not None
+        snapshots_dir = (
+            snapshots_path if snapshots_path.is_dir() else snapshots_path.parent
+        )
+
+    budget.ensure_client(matcher_model)
+    budget.ensure_client(model)
 
     unique_findings: dict[str, HumanFinding] = {}
     for url in selected_urls:
@@ -478,11 +484,10 @@ def run_evaluation(
             unique_findings.setdefault(hf.human_finding_id, hf)
 
     prepared_pages = tuple(
-        prepare_page_inputs(url, html_path)
-        for url, html_path in page_html_by_url.items()
+        prepare_page_inputs(url, all_snapshots[url]) for url in selected_urls
     )
 
-    run_results: list[EvaluationRun] = []
+    run_results: list[dict[str, Any]] = []
     prog_matches_by_id: dict[str, tuple[MatchDecision, ...]] = {}
     llm_matches_per_run: list[tuple[int, dict[str, tuple[MatchDecision, ...]]]] = []
 
@@ -491,17 +496,18 @@ def run_evaluation(
             snapshots_dir=snapshots_dir,
             prepared_pages=prepared_pages,
             audits_by_url=audits_by_url,
-            matcher=matcher,
+            budget=budget,
+            matcher_model=matcher_model,
         )
     except (CostLimitReached, MatcherFailure) as exc:
         run_results.append(
-            EvaluationRun(
-                run_number=1,
-                complete=False,
-                incomplete_reason=str(exc),
-                score=None,
-                llm_cost_usd=Decimal(0),
-            )
+            {
+                "run_number": 1,
+                "complete": False,
+                "incomplete_reason": str(exc),
+                "score": None,
+                "llm_cost_usd": Decimal(0),
+            }
         )
     else:
         prog_matches_by_id = _collect_matches_by_id(
@@ -516,8 +522,7 @@ def run_evaluation(
             run_outcome, llm_matches, stopped_by_budget = _execute_single_run(
                 run_number=run_number,
                 model=model,
-                model_client=model_client,
-                matcher=matcher,
+                matcher_model=matcher_model,
                 budget=budget,
                 prepared_pages=prepared_pages,
                 audits_by_url=audits_by_url,
@@ -532,31 +537,28 @@ def run_evaluation(
 
     now = datetime.now(UTC)
     eval_dir = _create_evaluation_dir(output_root, model, now)
-    report = EvaluationReport(
-        generated_at=now.isoformat(timespec="seconds"),
-        model=model,
-        matcher_model=matcher_model,
-        human_audit_filename=human_audit_path.name,
-        page_urls=selected_urls,
-        requested_runs=runs,
-        max_cost_usd=max_cost_usd,
-        pricing_version=price_schedule.version,
-        runs=tuple(run_results),
-        role_costs=budget.role_costs(
+    series_summary = _summarize_series(
+        run_results, unique_findings, prog_matches_by_id, llm_matches_per_run
+    )
+    report: dict[str, Any] = {
+        "generated_at": now.isoformat(timespec="seconds"),
+        "model": model,
+        "matcher_model": matcher_model,
+        "human_audit_filename": human_audit_path.name,
+        "page_urls": selected_urls,
+        "requested_runs": runs,
+        "max_cost_usd": max_cost_usd,
+        "pricing_version": budget.pricing_version,
+        "runs": tuple(run_results),
+        "role_costs": budget.role_costs(
             (
-                (
-                    EvaluationRole.PROGRAMMATIC_MATCHER,
-                    "Programmatic Matcher",
-                    matcher_model,
-                ),
-                (EvaluationRole.MODEL_UNDER_TEST, "Model Under Test", model),
-                (EvaluationRole.LLM_MATCHER, "LLM Matcher", matcher_model),
+                ("programmatic_matcher", "Programmatic Matcher", matcher_model),
+                ("model_under_test", "Model Under Test", model),
+                ("llm_matcher", "LLM Matcher", matcher_model),
             )
         ),
-        total_cost_usd=budget.total_cost,
-        series_summary=_summarize_series(
-            run_results, unique_findings, prog_matches_by_id, llm_matches_per_run
-        ),
-    )
+        "total_cost_usd": budget.total_cost,
+        "series_summary": series_summary,
+    }
     report_path = write_report(report, eval_dir)
-    return report, report_path
+    return series_summary["completed_runs"] == runs, report_path

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -11,7 +12,18 @@ from urllib.parse import urlsplit
 import openpyxl
 import requests
 
-from vision_aid.evaluation.schemas import HumanFinding
+
+@dataclass(frozen=True)
+class HumanFinding:
+    """One accessibility finding imported from the human audit."""
+
+    human_finding_id: str
+    source_row: int
+    page_scope: Literal["home", "global", "page"]
+    source_element: str
+    problem: str
+    raw_evidence: dict[str, str]
+    wcag_evidence: tuple[str, ...]
 
 DEFECT_SHEET = "Defect report"
 URL_LIST_SHEET = "URL list"

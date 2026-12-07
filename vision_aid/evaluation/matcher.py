@@ -4,23 +4,16 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from processing_scripts.llm_client.presets import MODEL_PRESETS
-from processing_scripts.llm_client.request import LLMRequestClient
+from vision_aid.evaluation.inputs import HumanFinding
 from vision_aid.evaluation.pricing import BudgetTracker
-from vision_aid.evaluation.schemas import (
-    EvaluationRole,
-    HumanFinding,
-    MatchDecision,
-    ToolFinding,
-)
 
 DEFAULT_MATCHER_MODEL = "gpt-6-luna"
 PROMPT_PATH = Path(__file__).parent / "prompts" / "matcher.txt"
-
-_RAW_EXTRA_FIELDS = ("location_hint", "recommended_fix")
 
 MATCHER_DECISION_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -54,33 +47,25 @@ class MatcherFailure(Exception):
     """Raised when the matcher cannot produce valid decisions after retrying."""
 
 
-def _serialize_human_finding(finding: HumanFinding) -> dict[str, Any]:
-    """Serialize one human finding into the matcher payload shape."""
-    return {
-        "human_finding_id": finding.human_finding_id,
-        "page_scope": finding.page_scope,
-        "source_element": finding.source_element,
-        "problem": finding.problem,
-        "wcag_evidence": list(finding.wcag_evidence),
-        "human_audit": finding.raw_evidence,
-    }
+@dataclass(frozen=True)
+class MatchDecision:
+    """One matcher decision linking a HumanFinding to zero or more candidate finding IDs."""
+
+    human_finding_id: str
+    finding_ids: tuple[str, ...]
+    match_reason: str
+    review_notes: str = ""
+    page_url: str = ""
+
+    @property
+    def matched(self) -> bool:
+        """Return True if at least one candidate finding matched."""
+        return bool(self.finding_ids)
 
 
-def _serialize_candidate_finding(finding: ToolFinding) -> dict[str, Any]:
-    """Serialize one candidate finding into the matcher payload shape."""
-    data: dict[str, Any] = {
-        "finding_id": finding.finding_id,
-        "prompt": finding.prompt,
-        "problem": finding.problem,
-        "element": finding.element,
-        "location": finding.location,
-        "wcag_evidence": list(finding.wcag_evidence),
-    }
-    if isinstance(finding.raw_source, dict):
-        for key in _RAW_EXTRA_FIELDS:
-            if finding.raw_source.get(key):
-                data[key] = finding.raw_source[key]
-    return data
+@lru_cache(maxsize=1)
+def _instructions() -> str:
+    return PROMPT_PATH.read_text(encoding="utf-8").rstrip()
 
 
 def validate_matcher_response(
@@ -88,10 +73,7 @@ def validate_matcher_response(
     human_ids: Sequence[str],
     known_finding_ids: set[str],
 ) -> dict[str, MatchDecision]:
-    """Validate one matcher JSON response and return decisions keyed by human_finding_id.
-
-    Raises ValueError or TypeError naming the first validation error (used on retry).
-    """
+    """Validate one matcher JSON response and return decisions keyed by human_finding_id."""
     if not isinstance(response, dict) or not isinstance(
         response.get("decisions"), list
     ):
@@ -152,93 +134,78 @@ def validate_matcher_response(
     return decided
 
 
-class Matcher:
-    """Unified structured-output matcher shared by programmatic and LLM evaluation."""
-
-    def __init__(
-        self,
-        *,
-        model: str,
-        api_key: str,
-        budget: BudgetTracker,
-    ) -> None:
-        if model not in MODEL_PRESETS:
-            raise ValueError(f"No request preset exists for matcher model {model!r}")
-        self.model = model
-        self.request_config = MODEL_PRESETS[model]
-        self.budget = budget
-        self.instructions = PROMPT_PATH.read_text(encoding="utf-8").rstrip()
-        self._client = LLMRequestClient(
-            api_key=api_key,
-            request_config=self.request_config,
-            max_retries=0,
-        )
-
-    def match_page(
-        self,
-        *,
-        role: EvaluationRole,
-        source: Literal["programmatic", "llm"],
-        page_url: str,
-        human_findings: Sequence[HumanFinding],
-        candidate_findings: Sequence[ToolFinding],
-        page_evidence: dict[str, Any] | None = None,
-    ) -> dict[str, MatchDecision]:
-        """Grade all *human_findings* on one page against *candidate_findings*."""
-        if not human_findings:
-            return {}
-        if not candidate_findings:
-            return {
-                hf.human_finding_id: MatchDecision(
-                    human_finding_id=hf.human_finding_id,
-                    finding_ids=(),
-                    match_reason="",
-                    review_notes="",
-                )
-                for hf in human_findings
-            }
-
-        payload: dict[str, Any] = {
-            "source": source,
-            "source_url": page_url,
-            "human_findings": [_serialize_human_finding(hf) for hf in human_findings],
-            "candidate_findings": [
-                _serialize_candidate_finding(cf) for cf in candidate_findings
-            ],
+def match_page(
+    *,
+    budget: BudgetTracker,
+    model: str,
+    role: str,
+    source: Literal["programmatic", "llm"],
+    page_url: str,
+    human_findings: Sequence[HumanFinding],
+    candidate_findings: Sequence[dict[str, Any]],
+    page_evidence: dict[str, Any] | None = None,
+) -> dict[str, MatchDecision]:
+    """Grade all *human_findings* on one page against *candidate_findings*."""
+    if not human_findings:
+        return {}
+    if not candidate_findings:
+        return {
+            hf.human_finding_id: MatchDecision(
+                human_finding_id=hf.human_finding_id,
+                finding_ids=(),
+                match_reason="",
+            )
+            for hf in human_findings
         }
-        if page_evidence is not None:
-            payload["page_evidence"] = page_evidence
 
-        base_prompt = (
-            f"{self.instructions}\n\nData: "
-            f"{json.dumps(payload, indent=2, ensure_ascii=False)}"
+    payload: dict[str, Any] = {
+        "source": source,
+        "source_url": page_url,
+        "human_findings": [
+            {
+                "human_finding_id": hf.human_finding_id,
+                "page_scope": hf.page_scope,
+                "source_element": hf.source_element,
+                "problem": hf.problem,
+                "wcag_evidence": list(hf.wcag_evidence),
+                "human_audit": hf.raw_evidence,
+            }
+            for hf in human_findings
+        ],
+        "candidate_findings": list(candidate_findings),
+    }
+    if page_evidence is not None:
+        payload["page_evidence"] = page_evidence
+
+    base_prompt = (
+        f"{_instructions()}\n\nData: "
+        f"{json.dumps(payload, indent=2, ensure_ascii=False)}"
+    )
+    human_ids = [hf.human_finding_id for hf in human_findings]
+    known_ids = {cf["finding_id"] for cf in candidate_findings}
+
+    last_error: str | None = None
+    for _ in (1, 2):
+        prompt = (
+            base_prompt
+            if last_error is None
+            else (
+                f"{base_prompt}\n\nYour previous answer was rejected: {last_error}\n"
+                "Answer again, correcting that problem."
+            )
         )
-        human_ids = [hf.human_finding_id for hf in human_findings]
-        known_ids = {cf.finding_id for cf in candidate_findings}
+        result = budget.call(
+            role=role,
+            model=model,
+            prompt=prompt,
+            json_schema=MATCHER_DECISION_SCHEMA,
+        )
+        try:
+            if not result.get("success"):
+                raise ValueError(f"request failed: {result.get('error')}")
+            parsed = json.loads(str(result.get("response") or ""))
+            return validate_matcher_response(parsed, human_ids, known_ids)
+        except (ValueError, TypeError) as err:
+            last_error = str(err)
 
-        last_error: str | None = None
-        for attempt in (1, 2):
-            prompt = (
-                base_prompt
-                if last_error is None
-                else (
-                    f"{base_prompt}\n\nYour previous answer was rejected: {last_error}\n"
-                    "Answer again, correcting that problem."
-                )
-            )
-            result = self.budget.call_client(
-                role=role,
-                model=self.model,
-                client=self._client,
-                prompt=prompt,
-                json_schema=MATCHER_DECISION_SCHEMA,
-            )
-            try:
-                if not result.get("success"):
-                    raise ValueError(f"request failed: {result.get('error')}")
-                parsed = json.loads(str(result.get("response") or ""))
-                return validate_matcher_response(parsed, human_ids, known_ids)
-            except (ValueError, TypeError) as err:
-                last_error = str(err)
-
-        raise MatcherFailure(f"{role} failed for {page_url}: {last_error}")
+    raise MatcherFailure(f"{role} failed for {page_url}: {last_error}")

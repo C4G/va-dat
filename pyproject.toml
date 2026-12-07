@@ -36,5 +36,4 @@ testpaths = ["tests"]
 include = ["vision_aid*", "processing_scripts*", "entry_points*"]
 
 [tool.setuptools.package-data]
-"vision_aid.evaluation" = ["pricing.json", "prompts/*.txt"]
-"vision_aid.evaluation.reporting" = ["templates/*.jinja", "css/*.css", "js/*.js"]
+"vision_aid.evaluation" = ["pricing.json", "prompts/*.txt", "report.html.jinja"]
