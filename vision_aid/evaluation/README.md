@@ -6,8 +6,8 @@
 
 1. Install dependencies with `uv sync`.
 2. Configure provider API keys in `.env` (or your environment) for both the model under test and the matcher model:
-   - `ANTHROPIC_API_KEY` for Anthropic models (`claude-*`)
-   - `OPENAI_API_KEY` for OpenAI models (`gpt-*`)
+    - `ANTHROPIC_API_KEY` for Anthropic models (`claude-*`)
+    - `OPENAI_API_KEY` for OpenAI models (`gpt-*`)
 3. Place the human audit Excel file at the repository root (`Pristine Accessibility Defect Report.xlsx`), or pass a custom path via `--human-audit`. The file must include a `URL list` tab (with a `URL` column) and a `Defect report` tab.
 
 ## Two-Command Workflow
@@ -35,54 +35,54 @@ uv run visionaid-evaluate run \
 ### Common variations
 
 - **Inline capture shortcut** — capture fresh snapshots and run immediately in one command (`--output-dir` must not already exist):
-  ```bash
-  uv run visionaid-evaluate run \
-    --capture \
-    --output-dir .model-evaluation/snapshots-fresh \
-    --model claude-sonnet-5-5 \
-    --max-cost-usd 5.00
-  ```
+    ```bash
+    uv run visionaid-evaluate run \
+      --capture \
+      --output-dir .model-evaluation/snapshots-fresh \
+      --model claude-sonnet-5-5 \
+      --max-cost-usd 5.00
+    ```
 - **Subset / smoke testing (`--url`)** — restrict evaluation to one or more listed URLs (repeatable; unknown URLs fail before any API calls):
-  ```bash
-  uv run visionaid-evaluate run \
-    --snapshots .model-evaluation/snapshots-baseline \
-    --url https://example.org/ \
-    --url https://example.org/contact \
-    --max-cost-usd 1.00
-  ```
+    ```bash
+    uv run visionaid-evaluate run \
+      --snapshots .model-evaluation/snapshots-baseline \
+      --url https://example.org/ \
+      --url https://example.org/contact \
+      --max-cost-usd 1.00
+    ```
 - **Multi-run series (`-n` / `--runs`)** — run the model under test `N` times against the same snapshots to measure variance (mean, min, max, sample standard deviation, and per-finding `k/N` catch frequency):
-  ```bash
-  uv run visionaid-evaluate run \
-    --snapshots .model-evaluation/snapshots-baseline \
-    --model claude-haiku-5-5 \
-    -n 3 \
-    --max-cost-usd 5.00 \
-    --yes
-  ```
+    ```bash
+    uv run visionaid-evaluate run \
+      --snapshots .model-evaluation/snapshots-baseline \
+      --model claude-haiku-5-5 \
+      -n 3 \
+      --max-cost-usd 5.00 \
+      --yes
+    ```
 
 ## CLI Reference
 
 ### `visionaid-evaluate capture`
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--output-dir` | (required) | Fresh directory where `page-NNN.html` files and `snapshots.json` are written |
-| `--human-audit` | `Pristine Accessibility Defect Report.xlsx` | Path to the human audit Excel file |
+| Flag            | Default                                     | Description                                                                  |
+| --------------- | ------------------------------------------- | ---------------------------------------------------------------------------- |
+| `--output-dir`  | (required)                                  | Fresh directory where `page-NNN.html` files and `snapshots.json` are written |
+| `--human-audit` | `Pristine Accessibility Defect Report.xlsx` | Path to the human audit Excel file                                           |
 
 ### `visionaid-evaluate run`
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--snapshots` | — | Path to a snapshots directory or `snapshots.json` manifest (mutually exclusive with `--capture`) |
-| `--capture` | off | Capture fresh HTML snapshots before running evaluation (requires `--output-dir`) |
-| `--output-dir` | — | Fresh snapshot directory (required with `--capture`; disallowed with `--snapshots`) |
-| `--human-audit` | `Pristine Accessibility Defect Report.xlsx` | Path to the human audit Excel file |
-| `--model` | `claude-haiku-5-5` | Model under test (from shared presets in `processing_scripts/llm_client/presets.py`) |
-| `--matcher-model` | `gpt-6-luna` | Unified matcher model used for both programmatic and LLM matching |
-| `-n`, `--runs` | `1` | Number of evaluation runs (`>= 1`) |
-| `--url` | all snapshot URLs | Restrict evaluation to a listed URL (repeatable) |
-| `--max-cost-usd` | (required) | Positive USD cost guardrail shared across all roles |
-| `--yes`, `--approve-live` | off | Skip the interactive pre-spend confirmation prompt |
+| Flag                      | Default                                     | Description                                                                                      |
+| ------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `--snapshots`             | —                                           | Path to a snapshots directory or `snapshots.json` manifest (mutually exclusive with `--capture`) |
+| `--capture`               | off                                         | Capture fresh HTML snapshots before running evaluation (requires `--output-dir`)                 |
+| `--output-dir`            | —                                           | Fresh snapshot directory (required with `--capture`; disallowed with `--snapshots`)              |
+| `--human-audit`           | `Pristine Accessibility Defect Report.xlsx` | Path to the human audit Excel file                                                               |
+| `--model`                 | `claude-haiku-5-5`                          | Model under test (from shared presets in `processing_scripts/llm_client/presets.py`)             |
+| `--matcher-model`         | `gpt-6-luna`                                | Unified matcher model used for both programmatic and LLM matching                                |
+| `-n`, `--runs`            | `1`                                         | Number of evaluation runs (`>= 1`)                                                               |
+| `--url`                   | all snapshot URLs                           | Restrict evaluation to a listed URL (repeatable)                                                 |
+| `--max-cost-usd`          | (required)                                  | Positive USD cost guardrail shared across all roles                                              |
+| `--yes`, `--approve-live` | off                                         | Skip the interactive pre-spend confirmation prompt                                               |
 
 Available model presets: `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `gpt-6-luna`, `gpt-6.1-sol`.
 
@@ -112,7 +112,7 @@ All human findings on each evaluated page are passed to the unified LLM matcher 
 - **`Global` findings:** Findings scoped as `Global` in the human audit are evaluated on every evaluated page, counted **once per run**, and marked caught by a source if that source catches the finding on **any** evaluated page.
 - **Multi-run series (`-n > 1`):** Reports mean, min, max, and sample standard deviation for LLM and Overall rates over completed runs, plus per-finding catch frequency (`k/N`).
 
-> **Note on pipeline parity:** The evaluator runs va-dat's extractors, Pass 1 filters, prompt templates, and normalizers in memory, but skips va-dat's false-positive filter and LLM deduplication. As a result, evaluated LLM findings differ from the main tool's post-processed CSV output.
+> **Note on parity with va-dat tool:** The evaluator runs va-dat's extractors, Pass 1 filters, prompt templates, and normalizers in memory, but skips va-dat's false-positive filter and LLM deduplication. As a result, evaluated LLM findings differ from the main tool's post-processed CSV output.
 
 ## Output (`report.html`)
 
