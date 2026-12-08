@@ -6,7 +6,7 @@ import json
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -30,9 +30,13 @@ class CostLimitReached(Exception):
     """Raised when the shared --max-cost-usd guardrail is exhausted."""
 
 
+_MAX_USD_QUANTUM = Decimal("0.00000001")
+
+
 def format_usd(value: Decimal | str) -> str:
-    """Format a dollar amount as plain decimal text without trailing zeros."""
-    normalized = Decimal(value).normalize()
+    """Format a dollar amount as plain decimal text, capped at 8 decimal places."""
+    rounded = Decimal(value).quantize(_MAX_USD_QUANTUM, rounding=ROUND_HALF_UP)
+    normalized = rounded.normalize()
     return "0" if normalized == 0 else format(normalized, "f")
 
 
