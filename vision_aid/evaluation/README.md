@@ -4,7 +4,7 @@
 
 ## How It Works
 
-Instead of manually exporting CSVs and hand-comparing findings against a human audit spreadsheet, `visionaid-evaluate` automates the entire grading loop:
+`visionaid-evaluate` automates benchmarking a model end to end in four steps:
 
 1. **Freeze the pages once (`capture`).** Downloads every URL in the human audit's `URL list` tab to local HTML snapshots so every model and repeat run is evaluated on identical HTML.
 2. **Run va-dat in memory.** For each page, runs va-dat's deterministic programmatic checks and its LLM audit pipeline (extractors, Pass 1 filters, prompt templates, and normalizers) using the model under test—optionally repeated `-n` times to measure variance, all under a shared `--max-cost-usd` cap.
