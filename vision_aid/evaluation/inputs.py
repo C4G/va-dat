@@ -131,8 +131,10 @@ def load_human_findings(path: Path) -> dict[str, tuple[HumanFinding, ...]]:
         for url in reproduced:
             if url not in by_page:
                 parsed = urlsplit(url)
-                if parsed.path == "/Contact/":
-                    url = parsed._replace(path="/contact/").geturl()
+                if parsed.fragment:
+                    url = parsed._replace(fragment="").geturl()
+                if url not in by_page and parsed.path == "/Contact/":
+                    url = parsed._replace(path="/contact/", fragment="").geturl()
             if url in by_page:
                 assigned.add(url)
         if len(assigned) != 1:
