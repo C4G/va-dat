@@ -2,13 +2,49 @@
 
 `visionaid-evaluate` benchmarks LLM models for va-dat accessibility auditing against a human audit on frozen HTML snapshots, outputting a single self-contained HTML report focused on **price-to-performance**.
 
+## How It Works
+
+Instead of manually exporting CSVs and hand-comparing findings against a human audit spreadsheet, `visionaid-evaluate` automates the entire grading loop:
+
+1. **Freeze the pages once (`capture`).** Downloads every URL in the human audit's `URL list` tab to local HTML snapshots so every model and repeat run is evaluated on identical HTML.
+2. **Run va-dat in memory.** For each page, runs va-dat's deterministic programmatic checks and its LLM audit pipeline (extractors, Pass 1 filters, prompt templates, and normalizers) using the model under test—optionally repeated `-n` times to measure variance, all under a shared `--max-cost-usd` cap.
+3. **Match tool findings to human findings with a matcher model.** A separate structured-output matcher model (default `gpt-6-luna`) compares va-dat's candidate findings against every human finding on the page, matching only when both the target UI element and underlying accessibility defect agree (and reusing each candidate at most once). Programmatic matches are cached per URL so they are only graded once across models and runs.
+4. **Render a single portable `report.html`.** Writes one self-contained HTML report showing catch rates, token/cost breakdown by role, and an expandable audit trail with the matcher's written reason for every human finding so decisions can be spot-checked directly.
+
 ## Prerequisites
 
 1. Install dependencies with `uv sync`.
 2. Configure provider API keys in `.env` (or your environment) for both the model under test and the matcher model:
     - `ANTHROPIC_API_KEY` for Anthropic models (`claude-*`)
     - `OPENAI_API_KEY` for OpenAI models (`gpt-*`)
-3. Place the human audit Excel file at the repository root (`Pristine Accessibility Defect Report.xlsx`), or pass a custom path via `--human-audit`. The file must include a `URL list` tab (with a `URL` column) and a `Defect report` tab.
+3. Place the human audit Excel file at the repository root (`Pristine Accessibility Defect Report.xlsx`), or pass a custom path via `--human-audit`. See [Human Audit Excel Format](#human-audit-excel-format) and the ready-to-edit template at [`human_audit_template.xlsx`](human_audit_template.xlsx).
+
+## Human Audit Excel Format
+
+The evaluator reads two tabs (exact tab names, case-sensitive) from the `.xlsx` file. Start from [`human_audit_template.xlsx`](human_audit_template.xlsx) or adapt an existing Vision Aid defect report to match:
+
+### 1. `URL list` tab
+
+- Must have a **`URL`** column in row 1 (other columns such as `#`, `Web page name`, and `Status` are optional).
+- Every non-blank entry in `URL` must be unique; at least one URL is required.
+
+### 2. `Defect report` tab
+
+- Row 1 must contain these **8 required column headers** (exact spelling and case, in any column order):
+  - `element name`
+  - `Page name`
+  - `Issue Title`
+  - `Steps to Reproduce`
+  - `actual result`
+  - `expected result`
+  - `Recommendation for Fix`
+  - `WCAG Sc`
+- Extra columns (such as `Sr. #`, `Browser Combination`, `Impact`, or `Comment`) are allowed and passed through as additional context for the matcher.
+- **Row rules:**
+  - `Issue Title` must be non-empty on every non-blank row.
+  - Set `Page name` to `Global` (case-insensitive) for site-wide findings that should be evaluated on every URL in `URL list`.
+  - For all other rows, `Steps to Reproduce` must contain a URL matching **exactly one** URL in `URL list` (if an exact match fails, any `#fragment` on the URL is stripped before matching).
+  - `WCAG Sc` may contain one or more WCAG numbers (e.g., `1.3.1` or `1.3.1, 3.3.2`) or be left blank.
 
 ## Two-Command Workflow
 
