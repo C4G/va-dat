@@ -1,15 +1,16 @@
-# Automated Model Evaluation
+# Automated model evaluation
 
-`visionaid-evaluate` benchmarks LLM models for va-dat accessibility auditing against a human audit on frozen HTML snapshots, outputting a single self-contained HTML report focused on **price-to-performance**.
+`visionaid-evaluate` tests how well an LLM catches the accessibility issues from a human audit spreadsheet, and how much each run costs. It writes one standalone `report.html` file.
 
-## How It Works
+## How it works
 
-`visionaid-evaluate` automates benchmarking a model end to end in four steps:
+First, `capture` downloads the HTML for every URL in the audit spreadsheet's `URL list` tab. Keeping local snapshots means every model and repeat run sees the exact same HTML, even if the live site changes later.
 
-1. **Freeze the pages once (`capture`).** Downloads every URL in the human audit's `URL list` tab to local HTML snapshots so every model and repeat run is evaluated on identical HTML.
-2. **Run va-dat in memory.** For each page, runs va-dat's deterministic programmatic checks and its LLM audit pipeline (extractors, Pass 1 filters, prompt templates, and normalizers) using the model under test—optionally repeated `-n` times to measure variance, all under a shared `--max-cost-usd` cap.
-3. **Match tool findings to human findings with a matcher model.** A separate structured-output matcher model (default `gpt-6-luna`) compares va-dat's candidate findings against every human finding on the page, matching only when both the target UI element and underlying accessibility defect agree (and reusing each candidate at most once). Programmatic matches are cached per URL so they are only graded once across models and runs.
-4. **Render a single portable `report.html`.** Writes one self-contained HTML report showing catch rates, token/cost breakdown by role, and an expandable audit trail with the matcher's written reason for every human finding so decisions can be spot-checked directly.
+During `run`, the tool feeds each saved page through va-dat's rule-based checks and LLM audit pipeline in memory. Pass `-n` to repeat the run and see how much results vary across runs. A shared `--max-cost-usd` limit stops the run early if spend hits your cap.
+
+To score the output, a separate matcher model, `gpt-6-luna` by default, compares va-dat's findings against every human finding on that page. It marks a match only when both the target element and the accessibility defect line up, and it can use each tool finding at most once. Because the rule-based checks do not change on frozen HTML, the tool caches their matches per URL and skips re-grading them on later runs.
+
+At the end, `visionaid-evaluate` writes one `report.html` with catch rates, token and dollar totals by role, and an expandable table of every human finding. Clicking any row shows the matcher's written reason so you can spot-check its calls yourself.
 
 ## Prerequisites
 
