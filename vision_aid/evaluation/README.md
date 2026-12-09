@@ -8,7 +8,7 @@
 
 1. **Freeze the pages once (`capture`).** Downloads every URL in the human audit's `URL list` tab to local HTML snapshots so every model and repeat run is evaluated on identical HTML.
 2. **Run va-dat in memory.** For each page, runs va-dat's deterministic programmatic checks and its LLM audit pipeline (extractors, Pass 1 filters, prompt templates, and normalizers) using the model under test. Optionally repeats `-n` times to measure variance, all under a shared `--max-cost-usd` cap.
-3. **Match tool findings to human findings with a matcher model.** A separate structured-output matcher model (default `gpt-6-luna`) compares va-dat's candidate findings against every human finding on the page, matching only when both the target UI element and underlying accessibility defect agree (and reusing each candidate at most once). Programmatic matches are cached per URL so they are only graded once across models and runs.
+3. **Match tool findings to human findings with a matcher model.** A separate structured-output matcher model (default `gpt-6-luna`) compares va-dat's findings against each human finding on the page. It counts a match only when both the element and the underlying accessibility issue line up, and each tool finding can match at most one human finding. Programmatic matches are cached per URL so they are only graded once across models and runs.
 4. **Render a single portable `report.html`.** Writes one self-contained HTML report showing catch rates, token/cost breakdown by role, and an expandable audit trail with the matcher's written reason for every human finding so decisions can be spot-checked directly.
 
 ## Prerequisites
