@@ -386,10 +386,12 @@ Benchmark LLM models against a human audit on frozen HTML snapshots using `visio
 ```bash
 # 1. Capture frozen HTML snapshots for every URL in the human audit's URL list tab
 uv run visionaid-evaluate capture \
+  --human-audit path/to/human-audit.xlsx \
   --output-dir .model-evaluation/snapshots-baseline
 
 # 2. Run automated evaluation (defaults: --model claude-haiku-5-5, --matcher-model gpt-6-luna, -n 1)
 uv run visionaid-evaluate run \
+  --human-audit path/to/human-audit.xlsx \
   --snapshots .model-evaluation/snapshots-baseline \
   --model claude-haiku-5-5 \
   --max-cost-usd 2.00

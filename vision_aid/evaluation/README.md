@@ -54,6 +54,7 @@ Download every URL listed in the human audit's `URL list` tab into a fresh snaps
 
 ```bash
 uv run visionaid-evaluate capture \
+  --human-audit path/to/human-audit.xlsx \
   --output-dir .model-evaluation/snapshots-baseline
 ```
 
@@ -63,6 +64,7 @@ Evaluate a model against the captured snapshots:
 
 ```bash
 uv run visionaid-evaluate run \
+  --human-audit path/to/human-audit.xlsx \
   --snapshots .model-evaluation/snapshots-baseline \
   --model claude-haiku-5-5 \
   --max-cost-usd 2.00
@@ -73,6 +75,7 @@ uv run visionaid-evaluate run \
 - **Inline capture shortcut** — capture fresh snapshots and run immediately in one command (`--output-dir` must not already exist):
     ```bash
     uv run visionaid-evaluate run \
+      --human-audit path/to/human-audit.xlsx \
       --capture \
       --output-dir .model-evaluation/snapshots-fresh \
       --model claude-sonnet-5-5 \
@@ -81,6 +84,7 @@ uv run visionaid-evaluate run \
 - **Subset / smoke testing (`--url`)** — restrict evaluation to one or more listed URLs (repeatable; unknown URLs fail before any API calls):
     ```bash
     uv run visionaid-evaluate run \
+      --human-audit path/to/human-audit.xlsx \
       --snapshots .model-evaluation/snapshots-baseline \
       --url https://example.org/ \
       --url https://example.org/contact \
@@ -89,6 +93,7 @@ uv run visionaid-evaluate run \
 - **Multi-run series (`-n` / `--runs`)** — run the model under test `N` times against the same snapshots to measure variance (mean, min, max, sample standard deviation, and per-finding `k/N` catch frequency):
     ```bash
     uv run visionaid-evaluate run \
+      --human-audit path/to/human-audit.xlsx \
       --snapshots .model-evaluation/snapshots-baseline \
       --model claude-haiku-5-5 \
       -n 3 \
