@@ -50,7 +50,7 @@ The evaluator reads two tabs (exact tab names, case-sensitive) from the `.xlsx` 
 
 ### 1. Capture frozen HTML snapshots
 
-Download every URL listed in the human audit's `URL list` tab into a fresh snapshot folder (`snapshots.json` + `page-NNN.html` files) so every model is evaluated against identical HTML:
+Download every URL listed in the human audit's `URL list` tab into a new snapshot folder (`snapshots.json` + `page-NNN.html` files) so every model is evaluated against identical HTML (`--output-dir` itself must not already exist; parent directories are created automatically if needed):
 
 ```bash
 uv run visionaid-evaluate capture \
@@ -107,7 +107,7 @@ uv run visionaid-evaluate run \
 
 | Flag            | Default                                     | Description                                                                  |
 | --------------- | ------------------------------------------- | ---------------------------------------------------------------------------- |
-| `--output-dir`  | (required)                                  | Fresh directory where `page-NNN.html` files and `snapshots.json` are written |
+| `--output-dir`  | (required)                                  | Directory where `page-NNN.html` files and `snapshots.json` are written (must not already exist; parent directories are created automatically) |
 | `--human-audit` | `Pristine Accessibility Defect Report.xlsx` | Path to the human audit Excel file                                           |
 
 ### `visionaid-evaluate run`
@@ -116,7 +116,7 @@ uv run visionaid-evaluate run \
 | ------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `--snapshots`             | —                                           | Path to a snapshots directory or `snapshots.json` manifest (mutually exclusive with `--capture`) |
 | `--capture`               | off                                         | Capture fresh HTML snapshots before running evaluation (requires `--output-dir`)                 |
-| `--output-dir`            | —                                           | Fresh snapshot directory (required with `--capture`; disallowed with `--snapshots`)              |
+| `--output-dir`            | —                                           | Snapshot directory to create (must not already exist; required with `--capture`, disallowed with `--snapshots`) |
 | `--human-audit`           | `Pristine Accessibility Defect Report.xlsx` | Path to the human audit Excel file                                                               |
 | `--model`                 | `claude-haiku-5-5`                          | Model under test (from shared presets in `processing_scripts/llm_client/presets.py`)             |
 | `--matcher-model`         | `gpt-6-luna`                                | Unified matcher model used for both programmatic and LLM matching                                |
