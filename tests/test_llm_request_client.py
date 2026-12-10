@@ -17,6 +17,7 @@ import pytest
 
 from entry_points.generate_report import generate_report
 from entry_points.run_pipeline import run_pipeline
+from processing_scripts.llm_client.request import LLMRequestClient, LLMRequestConfig
 
 PAGE = (
     "<html><head></head><body>"
@@ -129,3 +130,41 @@ def test_audit_and_report_send_the_right_request(tmp_path, monkeypatch, model):
         for request in requests[kind]:
             shape = {key: request[key] for key in SHAPE_KEYS if key in request}
             assert shape == EXPECTED[model][kind], kind
+
+
+SAMPLE_JSON_SCHEMA = {
+    "type": "object",
+    "properties": {"matches": {"type": "array", "items": {"type": "string"}}},
+    "required": ["matches"],
+    "additionalProperties": False,
+}
+
+
+def test_structured_json_schema_request_forwarding(monkeypatch):
+    """json_schema is forwarded on OpenAI and Anthropic, omitted when unused, and rejected on Gemini."""
+    recorded = _fake_sdks(monkeypatch)
+
+    openai_client = LLMRequestClient(
+        api_key="test-key",
+        request_config=LLMRequestConfig(
+            model="gpt-6-luna",
+            reasoning_effort="medium",
+            temperature=None,
+            max_output_tokens=2048,
+        ),
+    )
+    assert openai_client.call("Grade", json_schema=SAMPLE_JSON_SCHEMA)["success"] is True
+    assert openai_client.call("Grade")["success"] is True
+    assert recorded["audit"][0]["response_format"]["type"] == "json_schema"
+    assert "response_format" not in recorded["audit"][1]
+
+    anthropic_client = LLMRequestClient(api_key="test-key", model="claude-haiku-4-5-20251001")
+    assert anthropic_client.call("Grade", json_schema=SAMPLE_JSON_SCHEMA)["success"] is True
+    assert anthropic_client.call("Grade")["success"] is True
+    assert recorded["audit"][2]["output_config"]["format"]["type"] == "json_schema"
+    assert "output_config" not in recorded["audit"][3]
+
+    gemini_client = LLMRequestClient(api_key="test-key", model="gemini-2.5-flash")
+    gemini_result = gemini_client.call("Grade", json_schema=SAMPLE_JSON_SCHEMA)
+    assert gemini_result["success"] is False
+    assert "json_schema" in gemini_result["error"]

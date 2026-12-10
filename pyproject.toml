@@ -14,9 +14,14 @@ dependencies = [
     "lxml>=4.9.0",
     "openai>=1.0.0",
     "google-genai>=1.0.0",
+    "jinja2>=3.1.0",
+    "openpyxl>=3.1.5",
     "python-dotenv~=1.2.1",
     "requests>=2.32.2",
 ]
+
+[project.scripts]
+visionaid-evaluate = "vision_aid.evaluation.cli:main"
 
 [dependency-groups]
 dev = [
@@ -27,5 +32,8 @@ dev = [
 pythonpath = ["."]
 testpaths = ["tests"]
 
-[tool.setuptools]
-packages = ["vision_aid"]
+[tool.setuptools.packages.find]
+include = ["vision_aid*", "processing_scripts*", "entry_points*"]
+
+[tool.setuptools.package-data]
+"vision_aid.evaluation" = ["pricing.json", "prompts/*.txt", "report.html.jinja"]

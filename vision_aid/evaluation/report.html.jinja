@@ -1,0 +1,348 @@
+{% macro badge(label, kind) -%}
+<span class="badge badge-{{ kind }}">{{ label }}</span>
+{%- endmacro %}
+
+{% macro freq_badge(caught, total, multi_run) -%}
+{% if multi_run -%}
+  {% set kind = "neutral" if total == 0 else ("ok" if caught == total else ("miss" if caught == 0 else "partial")) -%}
+  {{ badge(caught ~ "/" ~ total, kind) }}
+{%- else -%}
+  {{ badge("Caught", "ok") if caught > 0 else badge("Miss", "miss") }}
+{%- endif %}
+{%- endmacro %}
+
+{% macro render_matches(matches) -%}
+{% for match in matches %}
+<div class="match-entry">
+  <div class="match-header">
+    <strong>{{ match.page_url }}</strong>
+    {% if match.finding_ids %}
+      {% for fid in match.finding_ids %}<code>{{ fid }}</code>{% if not loop.last %} {% endif %}{% endfor %}
+    {% else %}
+      <span class="muted">No match</span>
+    {% endif %}
+  </div>
+  {% if match.match_reason %}<div><strong>Reason:</strong> {{ match.match_reason }}</div>{% endif %}
+  {% if match.review_notes %}<div><strong>Notes:</strong> {{ match.review_notes }}</div>{% endif %}
+</div>
+{% endfor %}
+{%- endmacro %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Model Evaluation Report — {{ report.model }}</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; --surface: #f8fafc; --accent-bg: #eff6ff; --accent: #2563eb; --border: #d8dee4; --text: #111827; --muted: #4b5563; }
+    * { box-sizing: border-box; }
+    html { background: #ffffff; }
+    body { margin: 0 auto; max-width: 1240px; padding: 1.5rem 1.25rem 3rem; color: var(--text); background: #ffffff; line-height: 1.5; }
+    header.report-header { border-bottom: 1px solid var(--border); padding-bottom: 1rem; margin-bottom: 1.5rem; }
+    .header-top, .section-header-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
+    .section-header-row { margin: 2rem 0 0.5rem; border-bottom: 1px solid var(--border); padding-bottom: 0.35rem; }
+    h1 { margin: 0 0 0.35rem; font-size: 1.65rem; }
+    h2 { margin: 2rem 0 0.75rem; font-size: 1.2rem; border-bottom: 1px solid var(--border); padding-bottom: 0.35rem; }
+    .section-header-row h2 { margin: 0; border-bottom: none; padding-bottom: 0; }
+    h4 { margin: 0 0 0.4rem; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .meta, .muted { color: var(--muted); font-size: 0.9rem; }
+    .notice { margin: 0.9rem 0 0; padding: 0.7rem 0.9rem; border: 1px solid #f59e0b; border-radius: 6px; background: #fffbeb; color: #78350f; font-size: 0.92rem; }
+    .btn { font: inherit; font-size: 0.88rem; font-weight: 500; padding: 0.4rem 0.8rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); cursor: pointer; }
+    .btn:hover { background: #e5e7eb; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin: 1.25rem 0 1.75rem; }
+    .card { border: 1px solid var(--border); border-radius: 8px; padding: 1rem 1.2rem; background: var(--surface); }
+    .card.headline { border: 2px solid var(--accent); background: var(--accent-bg); }
+    .card-label { font-size: 0.8rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .card-value { font-size: 1.9rem; font-weight: 700; margin-top: 0.2rem; font-variant-numeric: tabular-nums; }
+    .card-sub { font-size: 0.85rem; color: var(--muted); margin-top: 0.25rem; }
+    .table-scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; margin: 0.75rem 0 1.25rem; font-size: 0.9rem; }
+    th, td { border: 1px solid var(--border); padding: 0.5rem 0.7rem; text-align: left; vertical-align: top; }
+    thead th { background: #f3f4f6; font-weight: 600; }
+    tfoot th, tfoot td { background: var(--surface); font-weight: 600; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .nowrap { white-space: nowrap; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.84em; background: #f3f4f6; padding: 0.1rem 0.3rem; border-radius: 4px; }
+    .badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.8rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .badge-ok { background: #dcfce7; color: #166534; }
+    .badge-miss { background: #fee2e2; color: #991b1b; }
+    .badge-partial { background: #fef3c7; color: #92400e; }
+    .badge-neutral { background: #f3f4f6; color: #374151; }
+    .issue-col { min-width: 320px; width: 52%; }
+    summary.finding-summary { cursor: pointer; font-weight: 600; }
+    .issue-meta { display: block; font-weight: 400; font-size: 0.82rem; color: var(--muted); margin-top: 0.15rem; }
+    .finding-detail-panel { margin-top: 0.65rem; padding: 0.7rem 0.85rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); font-weight: 400; font-size: 0.87rem; }
+    .overlap-note { margin: 0 0 0.6rem; padding: 0.4rem 0.6rem; border-left: 3px solid var(--accent); background: var(--accent-bg); font-size: 0.84rem; }
+    .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.85rem; }
+    .run-match-label { font-weight: 600; font-size: 0.84rem; margin: 0.4rem 0 0.2rem; }
+    .match-entry { padding: 0.45rem 0.55rem; border: 1px solid #e5e7eb; border-radius: 5px; background: #ffffff; margin-bottom: 0.4rem; }
+    .match-header { margin-bottom: 0.2rem; word-break: break-word; }
+    @media print {
+      body { margin: 0; max-width: none; padding: 0.5rem; font-size: 10pt; }
+      .no-print { display: none !important; }
+      .table-scroll { overflow: visible; }
+      thead { display: table-header-group; }
+      tr, .card, .finding-detail-panel { break-inside: avoid; }
+      .card, .card.headline, .finding-detail-panel, .match-entry { background: #ffffff; border-color: #111827; }
+    }
+  </style>
+</head>
+<body>
+  <header class="report-header">
+    <div class="header-top">
+      <div>
+        <h1>Automated Model Evaluation: {{ report.model }}</h1>
+        <div class="meta">
+          Generated: {{ report.generated_at }} |
+          Matcher: <code>{{ report.matcher_model }}</code> |
+          Audit: {{ report.human_audit_filename }} |
+          Pages: {{ report.page_urls | length }} |
+          Runs: {{ completed_runs_count }}/{{ report.requested_runs }} |
+          Pricing: {{ report.pricing_version }} |
+          Cost Guardrail: {{ report.max_cost_usd | usd }}
+        </div>
+      </div>
+      <button type="button" id="print-report" class="btn no-print">Print report</button>
+    </div>
+    {% if completed_runs_count < report.requested_runs %}
+    <p class="notice" role="note">
+      <strong>{{ completed_runs_count }} of {{ report.requested_runs }} runs completed.</strong>
+      Summary rates and catch frequencies cover completed runs only.
+    </p>
+    {% endif %}
+  </header>
+
+  <main id="main">
+    <section id="price-performance" class="cards" aria-label="Headline metrics">
+      <div class="card headline">
+        <div class="card-label">LLM Catch Rate</div>
+        <div class="card-value">{{ (summary.llm_rate_stats.mean if summary.llm_rate_stats else none) | pct }}</div>
+        <div class="card-sub">{{ summary.llm_rate_stats | rate_sub((primary_score.llm_catches_on_non_programmatic ~ "/" ~ primary_score.non_programmatic_findings if primary_score else "0/0") ~ " remaining findings") }}</div>
+      </div>
+      <div class="card headline">
+        <div class="card-label">LLM Cost / Run</div>
+        <div class="card-value">{{ summary.mean_llm_cost_usd | usd }}</div>
+        <div class="card-sub">Series total: {{ report.total_cost_usd | usd }} / {{ report.max_cost_usd | usd }} limit</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Programmatic Matches</div>
+        <div class="card-value">{{ (primary_score.programmatic_catches ~ "/" ~ primary_score.total_findings) if primary_score else "N/A" }}</div>
+        <div class="card-sub">{{ primary_score.non_programmatic_findings if primary_score else 0 }} remaining for LLM</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Overall Coverage</div>
+        <div class="card-value">{{ (summary.overall_rate_stats.mean if summary.overall_rate_stats else none) | pct }}</div>
+        <div class="card-sub">{{ summary.overall_rate_stats | rate_sub((primary_score.overall_catches ~ "/" ~ primary_score.total_findings ~ " total (" ~ primary_score.programmatic_catches ~ " prog + " ~ primary_score.llm_catches_on_non_programmatic ~ " LLM)") if primary_score else "0/0 total findings") }}</div>
+      </div>
+    </section>
+
+    <section id="rates" aria-labelledby="rates-heading">
+      <h2 id="rates-heading">Detection Rates</h2>
+      <div class="table-scroll">
+        <table id="rates-table">
+          <thead>
+            <tr>
+              <th scope="col">Metric</th>
+              {% if multi_run %}
+              <th scope="col" class="num">Mean</th>
+              <th scope="col" class="num">Min</th>
+              <th scope="col" class="num">Max</th>
+              <th scope="col" class="num">Std Dev</th>
+              {% else %}
+              <th scope="col" class="num">Rate</th>
+              <th scope="col" class="num">Matched / Eligible</th>
+              {% endif %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for label, stats, rate, ratio in [
+              ("LLM (remaining findings)", summary.llm_rate_stats, primary_score.llm_rate if primary_score else none, (primary_score.llm_catches_on_non_programmatic ~ "/" ~ primary_score.non_programmatic_findings) if primary_score else "0/0"),
+              ("Overall", summary.overall_rate_stats, primary_score.overall_rate if primary_score else none, (primary_score.overall_catches ~ "/" ~ primary_score.total_findings) if primary_score else "0/0")
+            ] %}
+            <tr>
+              <th scope="row">{{ label }}</th>
+              {% if multi_run %}
+              <td class="num">{{ (stats.mean if stats else none) | pct }}</td>
+              <td class="num">{{ (stats.min if stats else none) | pct }}</td>
+              <td class="num">{{ (stats.max if stats else none) | pct }}</td>
+              <td class="num">{{ (stats.stdev if stats else none) | pct }}</td>
+              {% else %}
+              <td class="num">{{ rate | pct }}</td>
+              <td class="num">{{ ratio }}</td>
+              {% endif %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="cost" aria-labelledby="cost-heading">
+      <h2 id="cost-heading">Cost Breakdown by Role</h2>
+      <div class="table-scroll">
+        <table id="cost-table">
+          <thead>
+            <tr>
+              <th scope="col">Role</th>
+              <th scope="col">Model</th>
+              <th scope="col" class="num">Requests</th>
+              <th scope="col" class="num">Input Tokens</th>
+              <th scope="col" class="num">Output Tokens</th>
+              <th scope="col" class="num">Estimated Cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for rc in report.role_costs %}
+            <tr>
+              <th scope="row">{{ rc.label }}</th>
+              <td><code>{{ rc.model }}</code></td>
+              <td class="num">{{ "{:,}".format(rc.requests) }}</td>
+              <td class="num">{{ "{:,}".format(rc.input_tokens) }}</td>
+              <td class="num">{{ "{:,}".format(rc.output_tokens) }}</td>
+              <td class="num">{{ rc.estimated_cost_usd | usd }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+          <tfoot>
+            <tr>
+              <th scope="row" colspan="2">Total (Series)</th>
+              <td class="num">{{ "{:,}".format(report.role_costs | sum(attribute="requests")) }}</td>
+              <td class="num">{{ "{:,}".format(report.role_costs | sum(attribute="input_tokens")) }}</td>
+              <td class="num">{{ "{:,}".format(report.role_costs | sum(attribute="output_tokens")) }}</td>
+              <td class="num">{{ report.total_cost_usd | usd }}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+
+    <section id="runs" aria-labelledby="runs-heading">
+      <h2 id="runs-heading">Runs Summary</h2>
+      <div class="table-scroll">
+        <table id="runs-table">
+          <thead>
+            <tr>
+              <th scope="col">Run</th>
+              <th scope="col">Status</th>
+              <th scope="col" class="num">LLM</th>
+              <th scope="col" class="num">Overall</th>
+              <th scope="col" class="num">LLM Cost</th>
+              <th scope="col">Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for run in report.runs %}
+            <tr>
+              <th scope="row" class="nowrap">Run {{ run.run_number }}</th>
+              <td>{{ badge("Complete", "ok") if run.complete else badge("Incomplete", "miss") }}</td>
+              <td class="num">{{ (run.score.llm_rate if run.score else none) | pct }}</td>
+              <td class="num">{{ (run.score.overall_rate if run.score else none) | pct }}</td>
+              <td class="num">{{ run.llm_cost_usd | usd }}</td>
+              <td>{{ run.incomplete_reason or "" }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="findings" aria-labelledby="findings-heading">
+      <div class="section-header-row">
+        <h2 id="findings-heading">Granular Findings ({{ summary.finding_summaries | length }})</h2>
+        <button type="button" id="toggle-all-findings" class="btn no-print">Expand all</button>
+      </div>
+      <p class="muted">Expand any issue row to inspect programmatic and per-run LLM match details.</p>
+      <div class="table-scroll">
+        <table id="findings-table">
+          <thead>
+            <tr>
+              <th scope="col" class="issue-col">Issue</th>
+              <th scope="col">WCAG</th>
+              <th scope="col">Scope</th>
+              <th scope="col">Programmatic</th>
+              <th scope="col">LLM</th>
+              <th scope="col">Overall</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in summary.finding_summaries %}
+            {% set hf = item.finding %}
+            <tr>
+              <td class="issue-col">
+                <details class="finding-disclosure">
+                  <summary class="finding-summary">
+                    <span>{{ hf.problem }}</span>
+                    <span class="issue-meta"><code>{{ hf.human_finding_id }}</code>{% if hf.source_element.strip() %} · {{ hf.source_element.strip() }}{% endif %}</span>
+                  </summary>
+                  <div class="finding-detail-panel">
+                    {% if item.programmatic_caught and item.llm_catch_count > 0 %}
+                    <p class="overlap-note">Programmatically covered — LLM match shown below for visibility (excluded from headline LLM catch rate).</p>
+                    {% endif %}
+                    <div class="detail-grid">
+                      <div>
+                        <h4>Programmatic Match Details</h4>
+                        {% if item.programmatic_matches %}{{ render_matches(item.programmatic_matches) }}{% else %}<p class="muted">No programmatic match.</p>{% endif %}
+                      </div>
+                      <div>
+                        <h4>LLM Match Details</h4>
+                        {% if item.llm_matches_by_run %}
+                          {% for run_num, matches in item.llm_matches_by_run %}
+                            {% if multi_run %}<div class="run-match-label">Run {{ run_num }}</div>{% endif %}
+                            {{ render_matches(matches) }}
+                          {% endfor %}
+                        {% else %}
+                          <p class="muted">No LLM match.</p>
+                        {% endif %}
+                      </div>
+                    </div>
+                  </div>
+                </details>
+              </td>
+              <td class="nowrap">{{ hf | wcag }}</td>
+              <td class="nowrap">{{ "Global" if hf.page_scope == "global" else "Page-local" }}</td>
+              <td class="nowrap">{{ badge("Caught", "ok") if item.programmatic_caught else badge("Miss", "miss") }}</td>
+              <td class="nowrap">{{ freq_badge(item.llm_catch_count, summary.completed_runs, multi_run) }}</td>
+              <td class="nowrap">{{ freq_badge(item.overall_catch_count, summary.completed_runs, multi_run) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script>
+    (() => {
+      const disclosures = () => [...document.querySelectorAll("details.finding-disclosure")];
+      const toggleBtn = document.getElementById("toggle-all-findings");
+      const syncToggle = () => {
+        if (!toggleBtn) return;
+        const items = disclosures();
+        const allOpen = items.length > 0 && items.every((el) => el.open);
+        toggleBtn.textContent = allOpen ? "Collapse all" : "Expand all";
+        toggleBtn.setAttribute("aria-pressed", String(allOpen));
+      };
+      document.getElementById("print-report")?.addEventListener("click", () => window.print());
+      if (toggleBtn) {
+        toggleBtn.addEventListener("click", () => {
+          const items = disclosures();
+          const shouldOpen = !items.every((el) => el.open);
+          items.forEach((el) => (el.open = shouldOpen));
+          syncToggle();
+        });
+        disclosures().forEach((el) => el.addEventListener("toggle", syncToggle));
+        syncToggle();
+      }
+      let openedForPrint = [];
+      window.addEventListener("beforeprint", () => {
+        openedForPrint = disclosures().filter((el) => !el.open);
+        openedForPrint.forEach((el) => (el.open = true));
+      });
+      window.addEventListener("afterprint", () => {
+        openedForPrint.forEach((el) => (el.open = false));
+        openedForPrint = [];
+        syncToggle();
+      });
+    })();
+  </script>
+</body>
+</html>

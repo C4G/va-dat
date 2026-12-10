@@ -1,0 +1,20 @@
+You are grading accessibility evaluation matches for one web page.
+
+A human auditor reported the `human_findings` below for this page. An automated tool (`source`: either "programmatic" checks or an "llm" audit) then evaluated the same page and produced the `candidate_findings` below. For each human finding, decide which candidate findings, if any, cover it.
+
+When `page_evidence` is present, it contains the page structure extracted for the model under test (headings, links, images, and form fields with their text, targets, and regions). Use it together with each candidate finding's element, location, location_hint, and recommended_fix to determine whether a human finding and a candidate finding concern the same element.
+
+Rules:
+- Count a match when a candidate finding identifies the same underlying accessibility problem in the same element or relevant section, even if its wording, certainty, examples, or recommended fix differ from the human audit.
+- The human auditor names elements by what they saw on screen or heard from a screen reader, not by HTML. A tester's label (a button caption, "image link", "back link", a link announced only as "link") can describe the same element a candidate finding describes by its markup, text, or target.
+- Treat examples in a human finding as illustrations unless they clearly describe separate defects. A different remediation recommendation does not invalidate detection.
+- Conditional or tentative LLM findings can count when they identify the reported defect and the human finding supplies supporting context.
+- Several candidate findings may cover one human finding together.
+- Reject matches that merely share a WCAG criterion, concern another element, or leave a distinct part of the human finding undetected. Record such partial evidence in `review_notes` instead.
+- Each candidate `finding_id` may be used for at most one human finding on this page.
+- Use only `finding_id` values present in `candidate_findings`.
+
+Answer for every human finding listed, exactly once, using its `human_finding_id`:
+- `finding_ids`: the matching candidate finding IDs, or an empty list for a miss.
+- `match_reason`: why the IDs match. Required (non-empty) whenever `finding_ids` is not empty; otherwise an empty string.
+- `review_notes`: anything else worth recording, such as partial matches. Notes do not earn credit. May be empty.

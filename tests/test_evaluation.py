@@ -1,0 +1,446 @@
+"""End-to-end integration tests for `visionaid-evaluate`.
+
+Everything from Excel parsing, snapshot capture, programmatic checks, LLM prompt
+execution, automated matching, cost guardrails, and HTML report generation runs
+for real. Only HTTP (`requests.get`) and `LLMRequestClient` are faked at the seam.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import openpyxl
+import requests
+
+import vision_aid.evaluation.pricing as eval_pricing
+from vision_aid.evaluation.cli import main
+
+URL_HOME = "https://example.org/"
+URL_ABOUT = "https://example.org/about/"
+
+HOME_HTML = (
+    "<html><head><title>Home</title></head><body>"
+    "<h1>Welcome</h1><h3>Skipped Heading</h3>"
+    "<img src='hero.png'>"
+    "<a href='/more'>Click here</a>"
+    "<form><label for='email'>Email</label><input id='email' type='text'></form>"
+    "</body></html>"
+)
+
+ABOUT_HTML = (
+    "<html lang='en'><head><title>About</title></head><body>"
+    "<h1>About Us</h1>"
+    "<a href='/info'>Read more</a>"
+    "</body></html>"
+)
+
+_OBJECT_PROMPT_MARKERS = (
+    "Evaluate the page title.",
+    "Evaluate whether the heading structure",
+    "Evaluate whether the landmark structure",
+)
+
+_AUDIT_HEADERS = (
+    "Issue Title",
+    "Page name",
+    "Steps to Reproduce",
+    "WCAG Sc",
+    "element name",
+    "actual result",
+    "expected result",
+    "Recommendation for Fix",
+    "Sr. #",
+)
+
+
+def _sample_audit(path: Path) -> Path:
+    """Write a two-page audit with one programmatic-style, one LLM-style, and one Global finding."""
+    excel = openpyxl.Workbook()
+    excel.remove(excel.active)
+
+    url_sheet = excel.create_sheet("URL list")
+    url_sheet.append(["Page", "URL"])
+    for idx, url in enumerate((URL_HOME, URL_ABOUT), start=1):
+        url_sheet.append([f"Page {idx}", url])
+
+    defect_sheet = excel.create_sheet("Defect report")
+    defect_sheet.append(list(_AUDIT_HEADERS))
+    for row in (
+        (
+            "Missing alt text on hero image",
+            "Home",
+            f"Open {URL_HOME} and inspect the hero image.",
+            "1.1.1",
+            "Hero image",
+            "Image has no alt attribute",
+            "Descriptive alt attribute",
+            "Add alt text",
+            "1",
+        ),
+        (
+            "Non-descriptive link text",
+            "Home",
+            f"Open {URL_HOME} and read the 'Click here' link.",
+            "2.4.4",
+            "Link",
+            "Link says Click here",
+            "Descriptive link text",
+            "Describe link destination",
+            "2",
+        ),
+        (
+            "Missing main landmark",
+            "Global",
+            f"Check landmarks starting from {URL_HOME}.",
+            "1.3.1",
+            "Navigation",
+            "No main landmark",
+            "Page has a main landmark",
+            "Wrap main content in <main>",
+            "3",
+        ),
+    ):
+        defect_sheet.append(list(row))
+
+    excel.save(path)
+    excel.close()
+    return path
+
+
+def _fake_http(monkeypatch, pages: dict[str, str]) -> list[str]:
+    """Fake `requests.get` returning canned HTML for each URL."""
+    fetched: list[str] = []
+
+    def fake_get(url: str, **_kwargs):
+        fetched.append(url)
+        if url not in pages:
+            raise requests.HTTPError(f"404 Not Found: {url}")
+        raw = pages[url].encode("utf-8")
+        return SimpleNamespace(
+            status_code=200,
+            content=raw,
+            text=pages[url],
+            raise_for_status=lambda: None,
+        )
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    return fetched
+
+
+def _extract_matcher_payload(prompt: str) -> dict[str, Any]:
+    marker = "\n\nData: "
+    raw = prompt[prompt.index(marker) + len(marker) :]
+    retry_marker = "\n\nYour previous answer was rejected:"
+    if retry_marker in raw:
+        raw = raw[: raw.index(retry_marker)]
+    return json.loads(raw)
+
+
+def _match_first_candidate(
+    payload: dict[str, Any], *, target_title_substring: str
+) -> str:
+    """Return valid matcher JSON matching the first candidate to the named human finding."""
+    candidates = payload.get("candidate_findings") or []
+    decisions = []
+    used = False
+    for hf in payload["human_findings"]:
+        if not used and candidates and target_title_substring in hf["problem"]:
+            decisions.append(
+                {
+                    "human_finding_id": hf["human_finding_id"],
+                    "finding_ids": [candidates[0]["finding_id"]],
+                    "match_reason": "Matched in integration test",
+                    "review_notes": "",
+                }
+            )
+            used = True
+        else:
+            decisions.append(
+                {
+                    "human_finding_id": hf["human_finding_id"],
+                    "finding_ids": [],
+                    "match_reason": "",
+                    "review_notes": "",
+                }
+            )
+    return json.dumps({"decisions": decisions})
+
+
+def _fake_llm_clients(
+    monkeypatch,
+    *,
+    on_model_call=None,
+    on_matcher_call=None,
+    input_tokens: int = 1_000,
+    output_tokens: int = 200,
+) -> list[dict[str, Any]]:
+    """Fake `LLMRequestClient` at the evaluation seam and record every call."""
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+
+    class FakeClient:
+        def __init__(self, *, request_config, **_kwargs):
+            self.model = request_config.model
+
+        def call(self, prompt: str, *, json_schema: dict[str, Any] | None = None):
+            is_matcher = json_schema is not None
+            record: dict[str, Any] = {
+                "model": self.model,
+                "is_matcher": is_matcher,
+                "prompt": prompt,
+            }
+            calls.append(record)
+            if is_matcher:
+                payload = _extract_matcher_payload(prompt)
+                record["payload"] = payload
+                text = (
+                    on_matcher_call(payload, record)
+                    if on_matcher_call is not None
+                    else _match_first_candidate(payload, target_title_substring="__none__")
+                )
+            elif on_model_call is not None:
+                text = on_model_call(prompt, record)
+            else:
+                text = "{}" if any(m in prompt for m in _OBJECT_PROMPT_MARKERS) else "[]"
+            return {
+                "success": True,
+                "response": text,
+                "usage": {
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                },
+            }
+
+    monkeypatch.setattr(eval_pricing, "LLMRequestClient", FakeClient)
+    return calls
+
+
+def _sample_llm_finding(prompt: str, _record: dict[str, Any]) -> str:
+    if any(m in prompt for m in _OBJECT_PROMPT_MARKERS):
+        return "{}"
+    if "Click here" in prompt or "Read more" in prompt:
+        text = "Click here" if "Click here" in prompt else "Read more"
+        return json.dumps(
+            [
+                {
+                    "text": text,
+                    "is_clear": False,
+                    "reason": "Link text is ambiguous out of context",
+                    "location_hint": "main content",
+                    "recommended_fix": "Use descriptive text",
+                }
+            ]
+        )
+    return "[]"
+
+
+def test_capture_and_run_end_to_end_with_cache_reuse(tmp_path, monkeypatch):
+    """Capture downloads snapshots; run builds cache + report.html; second run reuses cache."""
+    monkeypatch.chdir(tmp_path)
+    audit = _sample_audit(tmp_path / "audit.xlsx")
+    fetched = _fake_http(monkeypatch, {URL_HOME: HOME_HTML, URL_ABOUT: ABOUT_HTML})
+    snapshots_dir = tmp_path / "snapshots"
+
+    assert main(["capture", "--human-audit", str(audit), "--output-dir", str(snapshots_dir)]) == 0
+    assert fetched == [URL_HOME, URL_ABOUT]
+    assert (snapshots_dir / "snapshots.json").is_file()
+    assert (snapshots_dir / "page-001.html").is_file()
+    assert (snapshots_dir / "page-002.html").is_file()
+
+    def on_matcher(payload: dict[str, Any], _record: dict[str, Any]) -> str:
+        if payload["source"] == "programmatic":
+            return _match_first_candidate(payload, target_title_substring="Missing alt text")
+        return _match_first_candidate(payload, target_title_substring="Non-descriptive link text")
+
+    calls = _fake_llm_clients(monkeypatch, on_model_call=_sample_llm_finding, on_matcher_call=on_matcher)
+
+    exit_code = main(
+        [
+            "run",
+            "--snapshots",
+            str(snapshots_dir),
+            "--human-audit",
+            str(audit),
+            "--max-cost-usd",
+            "5",
+            "--yes",
+        ]
+    )
+    assert exit_code == 0
+    cache_path = snapshots_dir / "programmatic-matches.json"
+    assert cache_path.is_file()
+    cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    assert set(cache["pages"].keys()) == {URL_HOME, URL_ABOUT}
+
+    reports = list((tmp_path / ".model-evaluation").rglob("report.html"))
+    assert len(reports) == 1
+    html = reports[0].read_text(encoding="utf-8")
+    assert "Missing alt text on hero image" in html
+    assert "Non-descriptive link text" in html
+
+    prog_calls_first = [c for c in calls if c["is_matcher"] and c["payload"]["source"] == "programmatic"]
+    assert len(prog_calls_first) == 2
+
+    calls.clear()
+    exit_code = main(
+        [
+            "run",
+            "--snapshots",
+            str(snapshots_dir),
+            "--human-audit",
+            str(audit),
+            "--max-cost-usd",
+            "5",
+            "--yes",
+        ]
+    )
+    assert exit_code == 0
+    prog_calls_second = [c for c in calls if c["is_matcher"] and c["payload"]["source"] == "programmatic"]
+    assert prog_calls_second == []
+
+
+def test_series_inline_capture_and_lazy_url_filtering(tmp_path, monkeypatch):
+    """Inline --capture + --url evaluates a subset lazily, then a full run reuses that cache."""
+    monkeypatch.chdir(tmp_path)
+    audit = _sample_audit(tmp_path / "audit.xlsx")
+    _fake_http(monkeypatch, {URL_HOME: HOME_HTML, URL_ABOUT: ABOUT_HTML})
+    snapshots_dir = tmp_path / "captured"
+    calls = _fake_llm_clients(monkeypatch, on_model_call=_sample_llm_finding)
+
+    exit_code = main(
+        [
+            "run",
+            "--capture",
+            "--output-dir",
+            str(snapshots_dir),
+            "--human-audit",
+            str(audit),
+            "--url",
+            URL_HOME,
+            "-n",
+            "2",
+            "--max-cost-usd",
+            "5",
+            "--yes",
+        ]
+    )
+    assert exit_code == 0
+    cache = json.loads((snapshots_dir / "programmatic-matches.json").read_text(encoding="utf-8"))
+    assert set(cache["pages"].keys()) == {URL_HOME}
+    llm_matcher_calls = [c for c in calls if c["is_matcher"] and c["payload"]["source"] == "llm"]
+    assert len(llm_matcher_calls) == 2
+
+    calls.clear()
+    exit_code = main(
+        [
+            "run",
+            "--snapshots",
+            str(snapshots_dir),
+            "--human-audit",
+            str(audit),
+            "--max-cost-usd",
+            "5",
+            "--yes",
+        ]
+    )
+    assert exit_code == 0
+    prog_calls = [c for c in calls if c["is_matcher"] and c["payload"]["source"] == "programmatic"]
+    assert [c["payload"]["source_url"] for c in prog_calls] == [URL_ABOUT]
+
+
+def test_matcher_retry_and_series_continuation_on_run_failure(tmp_path, monkeypatch):
+    """A bad matcher reply is retried once; a failing run does not abort the series."""
+    monkeypatch.chdir(tmp_path)
+    audit = _sample_audit(tmp_path / "audit.xlsx")
+    _fake_http(monkeypatch, {URL_HOME: HOME_HTML, URL_ABOUT: ABOUT_HTML})
+    snapshots_dir = tmp_path / "snapshots"
+    assert main(["capture", "--human-audit", str(audit), "--output-dir", str(snapshots_dir)]) == 0
+
+    llm_matcher_attempts = 0
+
+    def on_matcher(payload: dict[str, Any], _record: dict[str, Any]) -> str:
+        nonlocal llm_matcher_attempts
+        if payload["source"] == "programmatic":
+            return _match_first_candidate(payload, target_title_substring="__none__")
+        llm_matcher_attempts += 1
+        if llm_matcher_attempts == 1:
+            return "not valid json"
+        if llm_matcher_attempts == 2:
+            return _match_first_candidate(payload, target_title_substring="__none__")
+        return "still invalid json"
+
+    _fake_llm_clients(monkeypatch, on_model_call=_sample_llm_finding, on_matcher_call=on_matcher)
+
+    exit_code = main(
+        [
+            "run",
+            "--snapshots",
+            str(snapshots_dir),
+            "--human-audit",
+            str(audit),
+            "--url",
+            URL_HOME,
+            "-n",
+            "2",
+            "--max-cost-usd",
+            "5",
+            "--yes",
+        ]
+    )
+    assert exit_code == 1
+    assert llm_matcher_attempts == 4
+    reports = list((tmp_path / ".model-evaluation").rglob("report.html"))
+    assert len(reports) == 1
+
+
+def test_confirmation_abort_and_budget_guardrail(tmp_path, monkeypatch):
+    """Declining confirmation makes zero API calls; exhausting --max-cost-usd stops early."""
+    monkeypatch.chdir(tmp_path)
+    audit = _sample_audit(tmp_path / "audit.xlsx")
+    _fake_http(monkeypatch, {URL_HOME: HOME_HTML, URL_ABOUT: ABOUT_HTML})
+    snapshots_dir = tmp_path / "snapshots"
+    assert main(["capture", "--human-audit", str(audit), "--output-dir", str(snapshots_dir)]) == 0
+
+    calls = _fake_llm_clients(monkeypatch, input_tokens=500_000, output_tokens=100_000)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "no")
+
+    exit_code = main(
+        [
+            "run",
+            "--snapshots",
+            str(snapshots_dir),
+            "--human-audit",
+            str(audit),
+            "--url",
+            URL_HOME,
+            "--max-cost-usd",
+            "1",
+        ]
+    )
+    assert exit_code == 1
+    assert calls == []
+
+    exit_code = main(
+        [
+            "run",
+            "--snapshots",
+            str(snapshots_dir),
+            "--human-audit",
+            str(audit),
+            "--url",
+            URL_HOME,
+            "-n",
+            "3",
+            "--max-cost-usd",
+            "0.01",
+            "--yes",
+        ]
+    )
+    assert exit_code == 1
+    assert len(calls) >= 1
+    reports = list((tmp_path / ".model-evaluation").rglob("report.html"))
+    assert len(reports) == 1
