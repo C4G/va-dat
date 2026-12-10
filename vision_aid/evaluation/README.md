@@ -55,7 +55,7 @@ Download every URL listed in the human audit's `URL list` tab into a fresh snaps
 ```bash
 uv run visionaid-evaluate capture \
   --human-audit path/to/human-audit.xlsx \
-  --output-dir .model-evaluation/snapshots-baseline
+  --output-dir .model-evaluation/snapshots
 ```
 
 ### 2. Run automated evaluation
@@ -65,7 +65,7 @@ Evaluate a model against the captured snapshots:
 ```bash
 uv run visionaid-evaluate run \
   --human-audit path/to/human-audit.xlsx \
-  --snapshots .model-evaluation/snapshots-baseline \
+  --snapshots .model-evaluation/snapshots \
   --model claude-haiku-5-5 \
   --max-cost-usd 2.00
 ```
@@ -85,7 +85,7 @@ uv run visionaid-evaluate run \
     ```bash
     uv run visionaid-evaluate run \
       --human-audit path/to/human-audit.xlsx \
-      --snapshots .model-evaluation/snapshots-baseline \
+      --snapshots .model-evaluation/snapshots \
       --url https://example.org/ \
       --url https://example.org/contact \
       --max-cost-usd 1.00
@@ -94,7 +94,7 @@ uv run visionaid-evaluate run \
     ```bash
     uv run visionaid-evaluate run \
       --human-audit path/to/human-audit.xlsx \
-      --snapshots .model-evaluation/snapshots-baseline \
+      --snapshots .model-evaluation/snapshots \
       --model claude-haiku-5-5 \
       -n 3 \
       --max-cost-usd 5.00 \
